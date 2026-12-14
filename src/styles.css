@@ -1,0 +1,28 @@
+/* The established portal stylesheet is the visual source of truth. */
+@import "./theme/style.css";
+/* Neutral wrappers needed for React's asynchronous and disabled-form states. */
+.sprite-container:empty {
+  display: none;
+}
+.form-fields {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  display: contents;
+}
+.form-fields > p {
+  margin: 0 0 22px;
+}
+.auth-content .form-fields > p {
+  margin-bottom: 20px;
+}
+.hidden {
+  display: none;
+}
+@media print {
+  .notice,
+  .skip-link {
+    display: none !important;
+  }
+}

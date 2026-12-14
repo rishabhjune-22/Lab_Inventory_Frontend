@@ -1,0 +1,100 @@
+const BASE = "/api/portal/v1/";
+let csrf = "";
+export function setCsrf(value: string) {
+  csrf = value;
+}
+export function messages(value: unknown): string[] {
+  if (value === null || value === undefined) return [];
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(messages);
+  if (typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    if ("message" in obj) return messages(obj.message);
+    return Object.entries(obj)
+      .filter(([k]) => k !== "code")
+      .flatMap(([k, v]) =>
+        messages(v).map((m) =>
+          k === "detail" || k === "errors" || k === "__all__"
+            ? m
+            : `${k}: ${m}`,
+        ),
+      );
+  }
+  return [String(value)];
+}
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public payload: unknown,
+  ) {
+    super(messages(payload).join(" ") || "The request failed.");
+  }
+}
+export async function api<T>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(BASE + path, {
+      method,
+      credentials: "same-origin",
+      headers: {
+        Accept: "application/json",
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(method === "GET" ? {} : { "X-CSRFToken": csrf }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new ApiError(0, {
+      detail:
+        "Connection lost. The outcome is uncertain. Check history before retrying; the original action token will be retained.",
+    });
+  }
+  if (response.status === 204) return undefined as T;
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    if (response.ok)
+      throw new ApiError(method === "GET" ? 502 : 0, {
+        detail:
+          "Unexpected server response. Check history before retrying; the original action token will be retained.",
+      });
+    data = { detail: "Unexpected server response." };
+  }
+  if (!response.ok) {
+    if (
+      typeof window !== "undefined" &&
+      typeof data === "object" &&
+      data !== null &&
+      (data as { code?: string }).code === "not_authenticated"
+    )
+      window.dispatchEvent(new Event("portal-session-expired"));
+    throw new ApiError(response.status, data);
+  }
+  return data as T;
+}
+export function token(): string {
+  // getRandomValues works on HTTP LAN pilots as well as secure contexts.
+  const a = crypto.getRandomValues(new Uint8Array(16));
+  a[6] = (a[6] & 15) | 64;
+  a[8] = (a[8] & 63) | 128;
+  const s = Array.from(a, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20)}`;
+}
+export function addScan(codes: string, scan: string): string {
+  const code = scan.trim().toUpperCase();
+  if (!/^TYP-\d{6,12}$/.test(code))
+    throw new Error("Scan a shared TYP barcode.");
+  return [codes.trim(), code].filter(Boolean).join("\n");
+}
+export function quantityValid(value: number, available: number) {
+  return (
+    Number.isInteger(value) &&
+    value >= 1 &&
+    value <= Math.min(available, 1000000)
+  );
+}

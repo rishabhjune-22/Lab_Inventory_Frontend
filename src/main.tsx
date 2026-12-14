@@ -1,0 +1,3637 @@
+import React, {
+  useEffect,
+  useRef,
+  useState,
+  createContext,
+  useContext,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import { createRoot } from "react-dom/client";
+
+import { api, ApiError, setCsrf, token, addScan, quantityValid } from "./api";
+import type {
+  User,
+  Session,
+  Field,
+  Values,
+  Options,
+  Stock,
+  Inventory,
+  Detail,
+  Event,
+  Borrowing,
+  Page,
+  Cart,
+  Requisition,
+  StaffPage,
+  CatalogRow,
+  CatalogOverview,
+} from "./types";
+import "./styles.css";
+import originalIcons from "./theme/icons.html?raw";
+
+const Auth = createContext<{
+  user: User | null;
+  refresh: () => Promise<void>;
+  notice: (s: string) => void;
+  cartCount: number;
+  refreshCart: () => Promise<void>;
+}>({
+  user: null,
+  refresh: async () => {},
+  notice: () => {},
+  cartCount: 0,
+  refreshCart: async () => {},
+});
+function href(path: string) {
+  history.pushState({}, "", path);
+  dispatchEvent(new PopStateEvent("popstate"));
+  window.scrollTo(0, 0);
+}
+function Link({
+  to,
+  children,
+  ...props
+}: {
+  to: string;
+  children: ReactNode;
+  className?: string;
+} & Omit<React.AnchorHTMLAttributes<HTMLAnchorElement>, "href">) {
+  return (
+    <a
+      href={to}
+      {...props}
+      onClick={(e) => {
+        if (!e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          href(to);
+        }
+      }}
+    >
+      {children}
+    </a>
+  );
+}
+function usePath() {
+  const [p, set] = useState(location.pathname + location.search);
+  useEffect(() => {
+    const f = () => set(location.pathname + location.search);
+    addEventListener("popstate", f);
+    return () => removeEventListener("popstate", f);
+  }, []);
+  return p;
+}
+function useResource<T>(path: string) {
+  const [data, setData] = useState<T | null>(null),
+    [error, setError] = useState(""),
+    [revision, reload] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    setError("");
+    setData(null);
+    api<T>(path)
+      .then((x) => {
+        if (alive) setData(x);
+      })
+      .catch((e) => {
+        if (alive) setError(String(e.message));
+      });
+    return () => {
+      alive = false;
+    };
+  }, [path, revision]);
+  return { data, error, reload: () => reload((x) => x + 1) };
+}
+function Icon({ name }: { name: string }) {
+  return (
+    <svg className="icon" aria-hidden="true">
+      <use href={`#icon-${name}`} />
+    </svg>
+  );
+}
+function IconSprite() {
+  return (
+    <div
+      className="sprite-container"
+      dangerouslySetInnerHTML={{ __html: originalIcons }}
+    />
+  );
+}
+function DirectIssue() {
+  return (
+    <section className="panel direct-issue">
+      <div className="heading">
+        <div className="direct-issue-title">
+          <Icon name="scan" />
+          <div>
+            <h2>Issue stock directly</h2>
+            <p className="muted">
+              No incoming request required. Enter the borrower and scan a shared
+              barcode once per unit.
+            </p>
+          </div>
+        </div>
+        <Link className="button" to="/issue/">
+          Issue items <Icon name="arrow" />
+        </Link>
+      </div>
+    </section>
+  );
+}
+function HelpText({ html }: { html: string }) {
+  const lis = Array.from(
+    new DOMParser().parseFromString(html, "text/html").querySelectorAll("li"),
+  );
+  return (
+    <span className="helptext">
+      {lis.length ? (
+        <ul>
+          {lis.map((li, i) => (
+            <li key={i}>{li.textContent}</li>
+          ))}
+        </ul>
+      ) : (
+        html.replace(/<[^>]*>/g, " ")
+      )}
+    </span>
+  );
+}
+const statusLabel = (status: string) =>
+  ({
+    pending: "Pending",
+    fulfilled: "Issued",
+    rejected: "Rejected",
+    cancelled: "Cancelled",
+    approved: "Approved",
+    inactive: "Deactivated staff",
+    all: "All requests",
+  })[status] || status;
+function ErrorBox({ message }: { message: string }) {
+  return message ? (
+    <div role="alert" className="errorlist">
+      {message}
+    </div>
+  ) : null;
+}
+
+function Loading() {
+  return (
+    <p role="status" className="muted">
+      Loading…
+    </p>
+  );
+}
+const date = (value: string | null) => {
+  if (!value) return "—";
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone: "Asia/Kolkata",
+  }).formatToParts(new Date(value));
+  const get = (key: string) => parts.find((p) => p.type === key)?.value;
+  return `${get("day")} ${get("month")} ${get("year")}, ${get("hour")}:${get("minute")}`;
+};
+function Heading({
+  title,
+  children,
+  eyebrow,
+  description,
+  direct = false,
+}: {
+  direct?: boolean;
+  title: string;
+  children?: ReactNode;
+  eyebrow?: string;
+  description?: string;
+}) {
+  return (
+    <div className="heading">
+      <div>
+        {eyebrow && <p className="eyebrow">{eyebrow}</p>}
+        <h1>{title}</h1>
+        {description && <p className="muted">{description}</p>}
+      </div>
+      {children &&
+        (direct ? children : <div className="actions">{children}</div>)}
+    </div>
+  );
+}
+
+function Pager({
+  data,
+  onPage,
+}: {
+  data: { page: number; pages: number; count: number };
+  onPage: (n: number) => void;
+}) {
+  if (data.pages <= 1) return null;
+  return (
+    <div className="pagination">
+      {data.page > 1 && (
+        <a
+          href={`?page=${data.page - 1}`}
+          onClick={(e) => {
+            e.preventDefault();
+            onPage(data.page - 1);
+          }}
+        >
+          ← Previous
+        </a>
+      )}
+      <span>
+        Page {data.page} of {data.pages}
+      </span>
+      {data.page < data.pages && (
+        <a
+          href={`?page=${data.page + 1}`}
+          onClick={(e) => {
+            e.preventDefault();
+            onPage(data.page + 1);
+          }}
+        >
+          Next →
+        </a>
+      )}
+    </div>
+  );
+}
+
+function Search({
+  value,
+  onChange,
+  children,
+  placeholder = "Search…",
+  label = "Search",
+  button = "Search",
+  className = "search",
+}: {
+  value: string;
+  onChange: (s: string) => void;
+  children?: ReactNode;
+  placeholder?: string;
+  label?: string;
+  button?: string;
+  className?: string;
+}) {
+  const [draft, set] = useState(value);
+  return (
+    <form
+      className={className}
+      onSubmit={(e) => {
+        e.preventDefault();
+        onChange(draft);
+      }}
+    >
+      <input
+        name="q"
+        aria-label={label}
+        placeholder={placeholder}
+        value={draft}
+        onChange={(e) => set(e.target.value)}
+      />
+      {children}
+      <button>{button}</button>
+    </form>
+  );
+}
+
+function Badge({ item }: { item: Stock }) {
+  return (
+    <span
+      data-stock-check
+      className={`badge ${item.available === 0 ? "unavailable" : item.available < 10 ? "incomplete" : "available"}`}
+    >
+      {item.stock_label}
+    </span>
+  );
+}
+
+function DynamicForm({
+  kind,
+  pk,
+  endpoint,
+  initial = {},
+  onSuccess,
+  submit = "Save",
+  cancelTo,
+  intro,
+  className = "panel form-panel",
+}: {
+  kind: string;
+  pk?: string;
+  endpoint: string;
+  initial?: Values;
+  onSuccess?: (result: unknown) => void;
+  submit?: string;
+  cancelTo?: string;
+  intro?: ReactNode;
+  className?: string;
+}) {
+  const { refresh, notice } = useContext(Auth);
+  const resource = useResource<{ fields: Field[] }>(
+    `schemas/${kind}/${pk ? pk + "/" : ""}`,
+  );
+  const options = useResource<Options>("options/");
+  const [values, setValues] = useState<Values>({}),
+    [error, setError] = useState(""),
+    [busy, setBusy] = useState(false),
+    [scan, setScan] = useState(""),
+    [scanStatus, setScanStatus] = useState("");
+  const key = useRef(token()),
+    uncertain = useRef<Values | null>(null);
+  useEffect(() => {
+    if (resource.data) {
+      const v: Values = {};
+      for (const f of resource.data.fields)
+        v[f.name] =
+          f.initial ??
+          (f.type === "checkbox"
+            ? false
+            : f.type === "multiselect"
+              ? []
+              : f.type === "select"
+                ? (f.choices[0]?.[0] ?? "")
+                : "");
+      setValues({ ...v, ...initial });
+      key.current = token();
+      uncertain.current = null;
+    }
+  }, [resource.data]);
+  const change = (name: string, value: Values[string]) =>
+    setValues((v) => ({
+      ...v,
+      [name]: value,
+      ...(name === "course"
+        ? { branch: "", specialization: "" }
+        : name === "branch"
+          ? { specialization: "" }
+          : {}),
+    }));
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+    setBusy(true);
+    const payload = uncertain.current ?? { ...values, token: key.current };
+    try {
+      const result = await api<unknown>(
+        endpoint,
+        pk &&
+          [
+            "component",
+            "department",
+            "category",
+            "recipient",
+            "course",
+            "branch",
+            "specialization",
+          ].includes(kind)
+          ? "PATCH"
+          : "POST",
+        payload,
+      );
+      uncertain.current = null;
+      key.current = token();
+      await refresh();
+      const success: Record<string, string> = {
+        receive: `Received ${values.quantity} individual units. The item type keeps its shared barcode.`,
+        issue: "Issue confirmed. Quantities are recorded against the borrower.",
+        repair: "Repaired units are available again.",
+        return:
+          "Return recorded. Usable units are available immediately; shortages remain in history.",
+        "requester-signup":
+          "Your requester account is ready. You can request available items immediately.",
+        assignment:
+          "Staff department assigned. Inventory access now follows this department.",
+      };
+      if (!["login", "staff-signup"].includes(kind))
+        notice(
+          success[kind] ||
+            `${kind.charAt(0).toUpperCase() + kind.slice(1)} saved.`,
+        );
+      onSuccess?.(result);
+    } catch (err) {
+      const ex = err as ApiError;
+      setError(ex.message);
+      if (ex.status === 0 || ex.status === 503) uncertain.current = payload;
+    } finally {
+      setBusy(false);
+    }
+  }
+  function addToList() {
+    try {
+      const totals = new Map<string, number>();
+      for (const line of String(values.codes || "").split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        const m = line
+          .trim()
+          .toUpperCase()
+          .match(/^(TYP-\d{6,12})(?:\s*[X×*]\s*(\d+))?$/);
+        if (!m)
+          throw new Error(
+            "Correct the existing barcode list before adding a scan.",
+          );
+        totals.set(m[1], (totals.get(m[1]) || 0) + Number(m[2] || 1));
+      }
+      const code = scan.trim().toUpperCase();
+      addScan("", code);
+      totals.set(code, (totals.get(code) || 0) + 1);
+      change(
+        "codes",
+        Array.from(totals, ([id, n]) => `${id} x ${n}`).join("\n"),
+      );
+      setScanStatus(
+        `${code}: ${totals.get(code)} unit(s). ${Array.from(totals.values()).reduce((a, b) => a + b, 0)} units in this issue.`,
+      );
+      setScan("");
+      document.getElementById("scan")?.focus();
+    } catch (e) {
+      setScanStatus((e as Error).message);
+    }
+  }
+  if (resource.error) return <ErrorBox message={resource.error} />;
+  if (!resource.data) return <Loading />;
+  const unavailable =
+    !!options.data &&
+    ((kind === "staff-signup" && !options.data.departments.length) ||
+      (kind === "requester-signup" &&
+        (!options.data.courses.length || !options.data.branches.length)));
+  return (
+    <section className={className}>
+      {intro}
+      <form onSubmit={save}>
+        <ErrorBox message={error || options.error} />
+        {unavailable && (
+          <ErrorBox message="Signup options have not been set up. Ask a superadmin to create departments, courses and branches." />
+        )}
+        <fieldset
+          disabled={busy || !!uncertain.current || unavailable}
+          className="form-fields"
+        >
+          {kind === "issue" && (
+            <div className="scanner">
+              <label htmlFor="scan">Scan or type a barcode</label>
+              <div className="search">
+                <input
+                  id="scan"
+                  autoComplete="off"
+                  autoFocus
+                  placeholder="TYP-000001"
+                  value={scan}
+                  onChange={(e) => setScan(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      addToList();
+                    }
+                  }}
+                />
+                <button type="button" onClick={addToList}>
+                  Add to list
+                </button>
+              </div>
+              <small>
+                Each scan adds one unit, including repeated scans. Review the
+                quantities before confirming.
+              </small>
+              <p role="status">{scanStatus}</p>
+            </div>
+          )}
+          {resource.data.fields.map((f) => {
+            let choices = f.choices;
+            if (kind === "requester-signup" && options.data) {
+              if (f.name === "branch")
+                choices = [
+                  [
+                    "",
+                    !values.course
+                      ? "Select a course first"
+                      : options.data.branches.some((b) =>
+                            options
+                              .data!.courses.find(
+                                (c) => c.id === Number(values.course),
+                              )
+                              ?.branches.includes(b.id),
+                          )
+                        ? "Select branch / discipline"
+                        : "No branches configured for this course",
+                  ],
+                  ...options.data.branches
+                    .filter((b) =>
+                      options
+                        .data!.courses.find(
+                          (c) => c.id === Number(values.course),
+                        )
+                        ?.branches.includes(b.id),
+                    )
+                    .map((b) => [String(b.id), b.name] as [string, string]),
+                ];
+              if (f.name === "specialization")
+                choices = [
+                  [
+                    "",
+                    options.data.specializations.some(
+                      (s) =>
+                        s.course_id === Number(values.course) &&
+                        s.academic_branch_id === Number(values.branch),
+                    )
+                      ? "No specialization / not applicable"
+                      : "No specialization available",
+                  ],
+                  ...options.data.specializations
+                    .filter(
+                      (s) =>
+                        s.course_id === Number(values.course) &&
+                        s.academic_branch_id === Number(values.branch),
+                    )
+                    .map((s) => [String(s.id), s.name] as [string, string]),
+                ];
+            }
+            const id = `field-${f.name}`,
+              value = values[f.name] ?? "";
+            const props = {
+              id,
+              name: f.name,
+              required: f.required,
+              disabled:
+                f.disabled ||
+                (kind === "requester-signup" &&
+                  ((f.name === "branch" &&
+                    (!values.course || choices.length === 1)) ||
+                    (f.name === "specialization" &&
+                      (!values.course ||
+                        !values.branch ||
+                        choices.length === 1)))),
+              min: f.min ?? undefined,
+              max: f.max ?? undefined,
+              maxLength: f.maxLength ?? undefined,
+            };
+            const helpItems = f.help
+              ? Array.from(
+                  new DOMParser()
+                    .parseFromString(f.help, "text/html")
+                    .querySelectorAll("li"),
+                )
+              : [];
+            return (
+              <React.Fragment key={f.name}>
+                <p className={`field ${f.type === "hidden" ? "hidden" : ""}`}>
+                  <label htmlFor={id}>
+                    {f.label}
+                    {f.label.endsWith(":") ? "" : ":"}
+                  </label>
+                  {f.type === "select" || f.type === "multiselect" ? (
+                    <select
+                      {...props}
+                      multiple={f.type === "multiselect"}
+                      value={value as string | string[]}
+                      onChange={(e) =>
+                        change(
+                          f.name,
+                          f.type === "multiselect"
+                            ? Array.from(
+                                e.target.selectedOptions,
+                                (o) => o.value,
+                              )
+                            : e.target.value,
+                        )
+                      }
+                    >
+                      {choices.map(([v, l]) => (
+                        <option key={v} value={v}>
+                          {l}
+                        </option>
+                      ))}
+                    </select>
+                  ) : f.type === "textarea" ? (
+                    <textarea
+                      {...props}
+                      rows={f.rows || 10}
+                      value={String(value)}
+                      onChange={(e) => change(f.name, e.target.value)}
+                    />
+                  ) : f.type === "checkbox" ? (
+                    <input
+                      {...props}
+                      type="checkbox"
+                      checked={Boolean(value)}
+                      onChange={(e) => change(f.name, e.target.checked)}
+                    />
+                  ) : (
+                    <input
+                      {...props}
+                      type={f.type}
+                      value={String(value)}
+                      autoComplete={
+                        f.autocomplete ||
+                        (f.type === "password"
+                          ? f.name === "password"
+                            ? "current-password"
+                            : "new-password"
+                          : undefined)
+                      }
+                      autoFocus={f.autofocus}
+                      onChange={(e) => change(f.name, e.target.value)}
+                    />
+                  )}
+                  {f.help &&
+                    (helpItems.length ? (
+                      <span className="helptext" />
+                    ) : (
+                      <HelpText html={f.help} />
+                    ))}
+                </p>
+                {helpItems.length > 0 && (
+                  <>
+                    <ul>
+                      {helpItems.map((li, i) => (
+                        <li key={i}>{li.textContent}</li>
+                      ))}
+                    </ul>
+                    <p />
+                  </>
+                )}
+              </React.Fragment>
+            );
+          })}
+        </fieldset>
+        <button
+          className={kind === "login" ? "full-width" : "primary"}
+          type="submit"
+          disabled={
+            busy ||
+            unavailable ||
+            (kind === "requester-signup" && (!values.course || !values.branch))
+          }
+        >
+          {busy
+            ? "Saving…"
+            : uncertain.current
+              ? "Retry original submission"
+              : submit}
+          {kind === "login" && <Icon name="arrow" />}
+        </button>
+        {cancelTo && (
+          <Link className="cancel" to={cancelTo}>
+            Cancel
+          </Link>
+        )}
+      </form>
+    </section>
+  );
+}
+
+function InventoryScreen({ requester = false }: { requester?: boolean }) {
+  const [q, setQ] = useState(
+      new URLSearchParams(location.search).get("q") || "",
+    ),
+    [department, setDept] = useState(
+      new URLSearchParams(location.search).get("department") || "",
+    ),
+    [p, setP] = useState(1);
+  const r = useResource<Inventory>(
+      `inventory/?q=${encodeURIComponent(q)}&department=${department}&page=${p}`,
+    ),
+    o = useResource<Options>("options/");
+  return (
+    <>
+      {requester ? (
+        <>
+          <Heading
+            title="Available items"
+            eyebrow="EXPLORE YOUR LABS"
+            description="Find what you need, across every department."
+          >
+            <Link className="button secondary" to="/requester/request/new/">
+              Custom request
+            </Link>
+            <CartShortcut />
+          </Heading>
+          <div className="callout">
+            Add items to your cart and request them together, or use{" "}
+            <b>Request now</b> for one item. All quantities are individual
+            pieces or units. Every item type has one common barcode, with stock
+            kept per department. Requests and carts do not reserve stock; staff
+            check availability again before issue.
+          </div>
+          <div className="catalog-toolbar">
+            <Search
+              value={q}
+              onChange={(x) => {
+                setQ(x);
+                setP(1);
+              }}
+              label="Search available items"
+              placeholder="Search items, categories, or departments"
+            />
+            <span className="catalog-results">
+              {r.data?.count || 0} item{r.data?.count !== 1 ? "s" : ""}
+            </span>
+          </div>
+          <ErrorBox message={r.error} />
+          {r.data ? (
+            <>
+              <section className="product-grid" aria-label="Lab inventory">
+                {r.data.results.map((item) => (
+                  <Product key={item.id} item={item} />
+                ))}
+                {!r.data.count && (
+                  <div className="product-empty">
+                    <h2>No items found</h2>
+                    <p>
+                      Try another search or check back when new stock arrives.
+                    </p>
+                  </div>
+                )}
+              </section>
+              <Pager data={r.data} onPage={setP} />
+            </>
+          ) : (
+            !r.error && <Loading />
+          )}
+        </>
+      ) : (
+        <>
+          <Heading
+            title="Inventory"
+            eyebrow="LAB STORE / OVERVIEW"
+            description="Individual pieces and units · one shared barcode per item type."
+          >
+            <Link className="button secondary" to="/catalog/component/new/">
+              + Item type
+            </Link>
+            <Link className="button" to="/stock/receive/">
+              + Receive stock
+            </Link>
+          </Heading>
+          <div className="stats">
+            {[
+              ["available", "Available units", "Ready to issue"],
+              ["issued", "On loan", "Outstanding with borrowers"],
+              ["blocked", "Unavailable units", "Damaged / awaiting repair"],
+              ["missing", "Missing units", "Historical borrower shortages"],
+            ].map(([key, label, help]) => (
+              <article key={key}>
+                <span>{label}</span>
+                <strong>{r.data?.totals[key] || 0}</strong>
+                <small>{help}</small>
+              </article>
+            ))}
+          </div>
+          <DirectIssue />
+          <section className="panel">
+            <div className="panel-heading">
+              <h2>Stock by item type and department</h2>
+              <span className="table-count">
+                {r.data?.count || 0} stock records
+              </span>
+            </div>
+            <Search
+              value={q}
+              onChange={(x) => {
+                setQ(x);
+                setP(1);
+              }}
+              label="Search inventory"
+              placeholder="Item name, shared barcode, or department"
+            >
+              <select
+                name="department"
+                aria-label="Department"
+                value={department}
+                onChange={(e) => {
+                  setDept(e.target.value);
+                  setP(1);
+                }}
+              >
+                <option value="">All permitted departments</option>
+                {o.data?.departments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.code}
+                  </option>
+                ))}
+              </select>
+            </Search>
+            <ErrorBox message={r.error} />
+            {r.data ? (
+              <>
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        {[
+                          "Shared barcode",
+                          "Item type / department",
+                          "Available",
+                          "Unavailable",
+                          "Location",
+                          "Actions",
+                        ].map((x) => (
+                          <th key={x}>{x}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {r.data.results.map((x) => (
+                        <tr key={x.id}>
+                          <td>
+                            <Link className="mono" to={`/stock/${x.id}/`}>
+                              {x.barcode}
+                            </Link>
+                          </td>
+                          <td>
+                            {x.name}
+                            <small>
+                              {x.department_code} · {x.stock_type_display}
+                            </small>
+                          </td>
+                          <td>
+                            {x.available} {x.unit}
+                          </td>
+                          <td>
+                            {x.blocked} {x.unit}
+                          </td>
+                          <td>{x.location}</td>
+                          <td>
+                            <Link to={`/labels/?ids=${x.id}`}>
+                              Print shared label
+                            </Link>
+                          </td>
+                        </tr>
+                      ))}
+                      {!r.data.count && (
+                        <tr>
+                          <td colSpan={6} className="empty">
+                            No matching stock. Receive incoming units to begin.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                <Pager data={r.data} onPage={setP} />
+              </>
+            ) : (
+              !r.error && <Loading />
+            )}
+          </section>
+        </>
+      )}
+    </>
+  );
+}
+
+function CartShortcut() {
+  const { cartCount } = useContext(Auth);
+  return (
+    <Link className="button" to="/requester/cart/">
+      <Icon name="cart" />
+      Cart ({cartCount})
+    </Link>
+  );
+}
+function Product({ item }: { item: Stock }) {
+  const [quantity, set] = useState(1),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  const { notice, refreshCart } = useContext(Auth);
+  const keys = useRef({ cart: token(), request: token() });
+  async function act(mode: "cart" | "request") {
+    setBusy(true);
+    setError("");
+    try {
+      await api(
+        mode === "cart" ? "cart/" : "requests/",
+        "POST",
+        mode === "cart"
+          ? { component: item.id, quantity, token: keys.current[mode] }
+          : {
+              lines: [{ component: item.id, quantity }],
+              token: keys.current[mode],
+              notes: "",
+            },
+      );
+      keys.current[mode] = token();
+      await refreshCart();
+      notice(
+        mode === "cart"
+          ? "Added to cart."
+          : "Request submitted to the department.",
+      );
+      if (mode === "request") href("/requester/requests/");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <article
+      className={`product-card${!item.available ? " out-of-stock" : ""}`}
+    >
+      <div className="product-top">
+        <span className="product-symbol">
+          <Icon name="box" />
+        </span>
+        <span className="product-kind">{item.stock_type_display}</span>
+      </div>
+      <h2>{item.name}</h2>
+      <div className="product-category">
+        {item.category || "Lab essentials"}
+      </div>
+      <div className="product-meta">
+        <span className="mono">{item.barcode}</span>
+        <span>
+          {item.department_code === "Unassigned"
+            ? "Lab store"
+            : item.department_code}
+        </span>
+      </div>
+      <div className="product-stock">
+        <span>
+          {item.available} {item.unit} available
+        </span>
+        <Badge item={item} />
+      </div>
+      <ErrorBox message={error} />
+      <form
+        className="item-request-actions"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void act("cart");
+        }}
+      >
+        <div>
+          <label htmlFor={`quantity-${item.id}`}>Quantity (units)</label>
+          <input
+            id={`quantity-${item.id}`}
+            aria-label={`Quantity for ${item.name}`}
+            type="number"
+            min={1}
+            max={item.available}
+            disabled={!item.available || busy}
+            value={quantity}
+            onChange={(e) => set(Number(e.target.value))}
+          />
+        </div>
+        <div className="actions">
+          <button
+            type="submit"
+            className="secondary"
+            disabled={busy || !quantityValid(quantity, item.available)}
+          >
+            Add to cart
+          </button>
+          <button
+            type="button"
+            disabled={busy || !quantityValid(quantity, item.available)}
+            onClick={() => act("request")}
+          >
+            Request now
+          </button>
+        </div>
+      </form>
+    </article>
+  );
+}
+
+function Events({ events }: { events: Event[] }) {
+  return (
+    <div className="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            {[
+              "Date (IST) / staff",
+              "Action",
+              "Item",
+              "Recipient",
+              "Quantity",
+              "Missing",
+              "Details",
+            ].map((x) => (
+              <th key={x}>{x}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {events.map((e) => (
+            <tr key={e.id}>
+              <td className="nowrap">
+                {date(e.date)}
+                <small>{e.staff}</small>
+              </td>
+              <td>{e.action}</td>
+              <td>
+                <Link className="mono" to={`/stock/${e.component}/`}>
+                  {e.barcode}
+                </Link>
+                <small>{e.item}</small>
+              </td>
+              <td>
+                {e.roll || "—"}
+                <small>{e.recipient_name}</small>
+              </td>
+              <td>{e.quantity}</td>
+              <td>
+                {e.missing ? <b className="shortage">{e.missing}</b> : "—"}
+              </td>
+              <td>{e.details || "—"}</td>
+            </tr>
+          ))}
+          {!events.length && (
+            <tr>
+              <td colSpan={7} className="empty">
+                No transactions found.
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function HistoryScreen() {
+  const [q, setQ] = useState(
+      new URLSearchParams(location.search).get("q") || "",
+    ),
+    [p, setP] = useState(1);
+  const r = useResource<Page<Event>>(
+    `history/?q=${encodeURIComponent(q)}&page=${p}`,
+  );
+  return (
+    <>
+      <p className="eyebrow">LAB STORE / AUDIT TRAIL</p>
+      <h1>Transaction history</h1>
+      <p className="muted">
+        Receipts, quantity issues, returns, shortages, and repairs. All stock
+        quantities are individual units. Catalog changes have quantity 0.
+      </p>
+      <section className="panel">
+        <Search
+          value={q}
+          onChange={(x) => {
+            setQ(x);
+            setP(1);
+          }}
+          label="Search history"
+          placeholder="Roll / employee ID, recipient name, item name, or shared barcode"
+        />
+        <ErrorBox message={r.error} />
+        {r.data ? (
+          <>
+            <Events events={r.data.results} />
+            <Pager data={r.data} onPage={setP} />
+          </>
+        ) : (
+          !r.error && <Loading />
+        )}
+      </section>
+    </>
+  );
+}
+
+function Borrowings({
+  loans,
+  onSelect,
+}: {
+  loans: Borrowing[];
+  onSelect?: (b: Borrowing) => void;
+}) {
+  return (
+    <div className="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            {(onSelect
+              ? [
+                  "Item / department",
+                  "Borrower",
+                  "Issued",
+                  "Outstanding",
+                  "Action",
+                ]
+              : [
+                  "Borrower / issue date",
+                  "Issued",
+                  "Returned usable",
+                  "Damaged",
+                  "Missing",
+                  "Outstanding",
+                  "Status",
+                ]
+            ).map((x) => (
+              <th key={x}>{x}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {loans.map((b) =>
+            onSelect ? (
+              <tr key={b.id}>
+                <td>
+                  {b.item}
+                  <small>
+                    {b.barcode} · {b.department_code}
+                  </small>
+                </td>
+                <td>{b.roll}</td>
+                <td>
+                  {date(b.issued_at).replace(",", "")}
+                  <small>
+                    {b.quantity} {b.unit}
+                  </small>
+                </td>
+                <td>{b.outstanding}</td>
+                <td>
+                  <a
+                    href={`?borrowing_id=${b.id}`}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onSelect(b);
+                    }}
+                  >
+                    Record return
+                  </a>
+                </td>
+              </tr>
+            ) : (
+              <tr key={b.id}>
+                <td>
+                  {b.roll}
+                  <small>
+                    {date(b.issued_at).replace(",", "")} · {b.staff}
+                  </small>
+                </td>
+                <td>{b.quantity}</td>
+                <td>{b.returned}</td>
+                <td>{b.damaged}</td>
+                <td>{b.missing}</td>
+                <td>{b.outstanding}</td>
+                <td>
+                  {b.closed_at ? (
+                    "Closed"
+                  ) : (
+                    <Link to={`/return/?borrowing_id=${b.id}`}>
+                      Accept return
+                    </Link>
+                  )}
+                </td>
+              </tr>
+            ),
+          )}
+          {!loans.length && (
+            <tr>
+              <td colSpan={onSelect ? 5 : 7} className="empty">
+                {onSelect
+                  ? "No open issues match. Closed issues cannot be returned again."
+                  : "No loans for this item type."}
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function DetailScreen({ id }: { id: string }) {
+  const r = useResource<Detail>(`inventory/${id}/`);
+  return (
+    <>
+      <Heading
+        direct
+        title={r.data?.name || "Item record"}
+        eyebrow="ITEM TYPE / STOCK RECORD"
+        description={
+          r.data ? `${r.data.barcode} · ${r.data.department_title}` : undefined
+        }
+      >
+        <Link className="button secondary" to={`/labels/?ids=${id}`}>
+          Print shared barcode
+        </Link>
+      </Heading>
+      <ErrorBox message={r.error} />
+      {r.data ? (
+        <>
+          <section className="panel item-summary">
+            <img
+              src={`/api/portal/v1/barcodes/${id}.svg`}
+              alt={r.data.barcode}
+            />
+            <dl>
+              <dt>Available</dt>
+              <dd>
+                {r.data.available} {r.data.unit}
+              </dd>
+              <dt>Unavailable</dt>
+              <dd>
+                {r.data.blocked} {r.data.unit}
+              </dd>
+              <dt>Stock type</dt>
+              <dd>{r.data.stock_type_display}</dd>
+              <dt>Location</dt>
+              <dd>{r.data.location}</dd>
+            </dl>
+          </section>
+          <section className="panel spares">
+            <h2>Borrower history</h2>
+            <Borrowings loans={r.data.borrowings} />
+          </section>
+          <section className="panel spares">
+            <h2>Transaction history</h2>
+            <Events events={r.data.events} />
+          </section>
+        </>
+      ) : (
+        !r.error && <Loading />
+      )}
+    </>
+  );
+}
+
+function StockForm({ kind }: { kind: "receive" | "issue" | "repair" }) {
+  const config = {
+    receive: {
+      title: "Receive stock",
+      description:
+        "Enter the count of individual pieces or units. Every receipt of the same item type uses the same barcode.",
+      button: "Receive stock & print label",
+    },
+    issue: {
+      title: "Issue items",
+      description:
+        "Scan the shared barcode once per piece or unit. Three scans of Keyboard issue three keyboards. Review quantities before confirming.",
+      button: "Confirm issue",
+    },
+    repair: {
+      title: "Release repaired stock",
+      description:
+        "Move a recorded quantity from unavailable stock back into available stock.",
+      button: "Confirm repaired quantity",
+    },
+  }[kind];
+  return (
+    <div className="narrow">
+      <p className="eyebrow">LAB STORE / STOCK OPERATIONS</p>
+      <h1>{config.title}</h1>
+      <p className="muted">{config.description}</p>
+      <DynamicForm
+        kind={kind}
+        endpoint={`stock/${kind}/`}
+        submit={config.button}
+        cancelTo="/"
+        onSuccess={(result) =>
+          href(
+            kind === "receive" ? `/labels/?ids=${(result as Stock).id}` : "/",
+          )
+        }
+      />
+    </div>
+  );
+}
+
+function ReturnScreen() {
+  const [code, setCode] = useState(""),
+    [roll, setRoll] = useState(""),
+    [filter, setFilter] = useState(""),
+    [p, setP] = useState(1),
+    [selected, setSelected] = useState<Borrowing | null>(null);
+  const r = useResource<Page<Borrowing>>(`borrowings/?${filter}&page=${p}`);
+  useEffect(() => {
+    const id = new URLSearchParams(location.search).get("borrowing_id");
+    if (id && /^\d+$/.test(id))
+      api<Borrowing>(`borrowings/${id}/`)
+        .then(setSelected)
+        .catch(() => {});
+  }, []);
+  return (
+    <>
+      <Heading
+        title="Accept return"
+        eyebrow="STOCK OPERATIONS / RETURNS"
+        description="Find the borrower’s issue using the common barcode and roll number."
+      />
+      <section className="panel">
+        <form
+          className="search"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setFilter(
+              `code=${encodeURIComponent(code)}&roll=${encodeURIComponent(roll)}`,
+            );
+            setP(1);
+          }}
+        >
+          <input
+            name="code"
+            aria-label="Shared barcode"
+            placeholder="Shared barcode TYP-000001"
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+          />
+          <input
+            name="roll"
+            aria-label="Borrower roll number"
+            placeholder="Student roll / employee ID"
+            value={roll}
+            onChange={(e) => setRoll(e.target.value)}
+          />
+          <button>Find open issues</button>
+        </form>
+        <ErrorBox message={r.error} />
+        {r.data ? (
+          <>
+            <Borrowings loans={r.data.results} onSelect={setSelected} />
+            <Pager data={r.data} onPage={setP} />
+          </>
+        ) : (
+          !r.error && <Loading />
+        )}
+      </section>
+      {selected && (
+        <DynamicForm
+          className="panel form-panel narrow"
+          key={selected.id}
+          kind="return"
+          endpoint="stock/return/"
+          initial={{
+            borrowing_id: selected.id,
+            received: selected.outstanding,
+          }}
+          submit="Record received quantity"
+          intro={
+            <>
+              <h2>
+                {selected.item} · {selected.roll}
+              </h2>
+              <p>
+                {selected.outstanding} units outstanding on issue #{selected.id}
+                . Usable returns become available immediately. Uncheck “Close”
+                to accept a partial return and keep the remainder on loan.
+              </p>
+            </>
+          }
+          onSuccess={() => {
+            setSelected(null);
+            r.reload();
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function LabelsScreen() {
+  const ids = new URLSearchParams(location.search).get("ids") || "";
+  const r = useResource<Stock[]>(`labels/?ids=${encodeURIComponent(ids)}`);
+  return (
+    <>
+      <div className="heading no-print">
+        <div>
+          <h1>Shared item-type labels</h1>
+          <p className="muted">
+            Print one label and use it for every piece or unit of that item
+            type. One scan adds one unit.
+          </p>
+        </div>
+        <button onClick={() => window.print()}>Print labels</button>
+      </div>
+      <ErrorBox message={r.error} />
+      <div className="labels">
+        {r.data?.map((c) => (
+          <article key={c.id} className="label">
+            <small>IIT BHILAI · LAB INVENTORY</small>
+            <b>{c.name}</b>
+            <img src={`/api/portal/v1/barcodes/${c.id}.svg`} alt={c.barcode} />
+            <strong>{c.barcode}</strong>
+            <span>1 scan = 1 individual unit</span>
+            <small>
+              Common across departments · select the issuing department
+            </small>
+          </article>
+        ))}
+        {r.data && !r.data.length && <p>No permitted stock selected.</p>}
+      </div>
+    </>
+  );
+}
+
+function CartScreen() {
+  const r = useResource<Cart>("cart/");
+  const { notice, refreshCart } = useContext(Auth);
+  const [drafts, setDrafts] = useState<Record<number, number>>({}),
+    [states, setStates] = useState<Record<number, string>>({}),
+    [error, setError] = useState(""),
+    [notes, setNotes] = useState(""),
+    [busy, setBusy] = useState(false);
+  const timers = useRef<Record<number, ReturnType<typeof setTimeout>>>({}),
+    versions = useRef<Record<number, number>>({}),
+    queue = useRef(Promise.resolve()),
+    cartRevision = useRef<string | null>(null);
+  useEffect(() => {
+    if (r.data) cartRevision.current = r.data.revision;
+  }, [r.data]);
+  useEffect(
+    () => () => {
+      Object.values(timers.current).forEach(clearTimeout);
+    },
+    [],
+  );
+  const pending = Object.values(states).some((s) => s !== "Saved");
+  useEffect(() => {
+    const f = (e: BeforeUnloadEvent) => {
+      if (pending) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", f);
+    return () => window.removeEventListener("beforeunload", f);
+  }, [pending]);
+  function update(id: number, quantity: number, max: number) {
+    setDrafts((v) => ({ ...v, [id]: quantity }));
+    clearTimeout(timers.current[id]);
+    const version = (versions.current[id] || 0) + 1;
+    versions.current[id] = version;
+    if (!quantityValid(quantity, max)) {
+      setStates((v) => ({ ...v, [id]: "Enter an available quantity." }));
+      return;
+    }
+    setStates((v) => ({ ...v, [id]: "Saving…" }));
+    const key = token();
+    timers.current[id] = setTimeout(() => {
+      queue.current = queue.current
+        .catch(() => {})
+        .then(async () => {
+          try {
+            const saved = await api<{ revision: string }>(
+              `cart/${id}/`,
+              "PATCH",
+              { quantity, token: key },
+            );
+            cartRevision.current = saved.revision;
+            if (versions.current[id] === version)
+              setStates((v) => ({ ...v, [id]: "Saved" }));
+            await refreshCart();
+          } catch (e) {
+            if (versions.current[id] === version)
+              setStates((v) => ({ ...v, [id]: (e as Error).message }));
+          }
+        });
+    }, 350);
+  }
+  async function remove(id: number) {
+    setBusy(true);
+    setError("");
+    try {
+      await api(`cart/${id}/`, "DELETE", { token: token() });
+      setStates((v) => {
+        const n = { ...v };
+        delete n[id];
+        return n;
+      });
+      r.reload();
+      await refreshCart();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function checkout() {
+    if (!cartRevision.current) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api("cart/checkout/", "POST", {
+        revision: cartRevision.current,
+        notes,
+      });
+      await refreshCart();
+      notice("Department requests submitted.");
+      href("/requester/requests/");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <Heading
+        direct
+        title="My cart"
+        eyebrow="REQUESTER / CART"
+        description="Choose individual quantities by item type and department."
+      >
+        <Link className="button secondary" to="/requester/">
+          Continue browsing
+        </Link>
+      </Heading>
+      <div className="callout">
+        Your cart is saved to your account and does not reserve stock. One
+        quantity means one piece or unit, including LEDs, keyboards, and
+        monitors. Items from different departments are submitted as separate
+        requests to their respective staff.
+      </div>
+      <ErrorBox message={error || r.error} />
+      {r.data ? (
+        <>
+          <section className="panel">
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    {[
+                      "Item / department",
+                      "Shared barcode",
+                      "Individual quantity",
+                      "Stock check",
+                      "",
+                    ].map((x) => (
+                      <th key={x}>{x}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {r.data.lines.map((l) => {
+                    const quantity = drafts[l.id] ?? l.quantity,
+                      status = states[l.id] || "Saved";
+                    return (
+                      <tr key={l.id}>
+                        <td>
+                          <b>{l.item.name}</b>
+                          <small>
+                            {l.item.department_code} · {l.item.unit}
+                          </small>
+                        </td>
+                        <td data-cart-barcodes className="mono">
+                          {l.item.barcode}
+                        </td>
+                        <td>
+                          <form
+                            className="cart-update"
+                            onSubmit={(e) => e.preventDefault()}
+                          >
+                            <label
+                              className="sr-only"
+                              htmlFor={`cart-quantity-${l.id}`}
+                            >
+                              Quantity for {l.item.name}
+                            </label>
+                            <input
+                              id={`cart-quantity-${l.id}`}
+                              type="number"
+                              min={1}
+                              max={l.item.available}
+                              value={Number.isNaN(quantity) ? "" : quantity}
+                              disabled={busy}
+                              onChange={(e) =>
+                                update(
+                                  l.id,
+                                  e.target.valueAsNumber,
+                                  l.item.available,
+                                )
+                              }
+                            />
+                            <span
+                              className="save-status"
+                              role="status"
+                              aria-live="polite"
+                            >
+                              {status}
+                            </span>
+                            {status !== "Saved" && status !== "Saving…" && (
+                              <button
+                                type="button"
+                                className="secondary"
+                                onClick={() =>
+                                  update(l.id, quantity, l.item.available)
+                                }
+                              >
+                                Retry save
+                              </button>
+                            )}
+                          </form>
+                        </td>
+                        <td data-stock-check>
+                          <Badge item={l.item} />
+                          <small>
+                            {l.item.available} {l.item.unit} available
+                          </small>
+                          {quantity > l.item.available && (
+                            <span className="shortage" role="status">
+                              Stock changed. Reduce the quantity.
+                            </span>
+                          )}
+                        </td>
+                        <td>
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              void remove(l.id);
+                            }}
+                          >
+                            <button
+                              className="danger"
+                              disabled={busy || pending}
+                            >
+                              Remove
+                            </button>
+                          </form>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {!r.data.lines.length && (
+                    <tr>
+                      <td colSpan={5} className="empty">
+                        Your cart is empty. Browse item types to add something.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+          {!!r.data.lines.length && (
+            <section className="panel form-panel narrow" data-cart-checkout>
+              <h2>Submit cart as a request</h2>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void checkout();
+                }}
+              >
+                <p>
+                  <label htmlFor="checkout-notes">Purpose / notes:</label>
+                  <textarea
+                    id="checkout-notes"
+                    rows={3}
+                    maxLength={400}
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                  />
+                </p>
+                <div data-cart-warning>
+                  {r.data.lines.some(
+                    (l) =>
+                      !quantityValid(
+                        drafts[l.id] ?? l.quantity,
+                        l.item.available,
+                      ),
+                  ) && (
+                    <p className="shortage">
+                      Adjust quantities or remove unavailable stock before
+                      submitting.
+                    </p>
+                  )}
+                </div>
+                <button
+                  disabled={
+                    busy ||
+                    pending ||
+                    r.data.lines.some(
+                      (l) =>
+                        !quantityValid(
+                          drafts[l.id] ?? l.quantity,
+                          l.item.available,
+                        ),
+                    )
+                  }
+                >
+                  {pending
+                    ? "Waiting for quantity saves…"
+                    : busy
+                      ? "Submitting…"
+                      : "Submit cart request"}
+                </button>
+              </form>
+            </section>
+          )}
+        </>
+      ) : (
+        !r.error && <Loading />
+      )}
+    </>
+  );
+}
+
+function CustomRequestScreen() {
+  const r = useResource<{ fields: Field[] }>("schemas/request-line/");
+  const [lines, setLines] = useState(
+      Array.from({ length: 3 }, () => ({ component: "", quantity: 1 })),
+    ),
+    [notes, setNotes] = useState(""),
+    [error, setError] = useState(""),
+    [busy, setBusy] = useState(false);
+  const key = useRef(token());
+  const { notice } = useContext(Auth);
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api("requests/", "POST", {
+        token: key.current,
+        notes,
+        lines: lines
+          .filter((l) => l.component)
+          .map((l) => ({
+            component: Number(l.component),
+            quantity: l.quantity,
+          })),
+      });
+      notice("Requests submitted to the selected departments.");
+      href("/requester/requests/");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="narrow">
+      <p className="eyebrow">REQUESTER / NEW REQUEST</p>
+      <h1>Request lab items</h1>
+      <p className="muted">
+        Select item types from any department and enter the individual
+        quantities needed. One LED is one piece; one keyboard is one unit.
+      </p>
+      <section className="panel form-panel">
+        <ErrorBox message={error || r.error} />
+        <form onSubmit={submit}>
+          <fieldset className="form-fields" disabled={busy}>
+            <div id="request-lines">
+              {lines.map((l, i) => (
+                <fieldset className="request-line" key={i}>
+                  <legend>Item {i + 1}</legend>
+                  <p>
+                    <label htmlFor={`request-item-${i}`}>Item:</label>
+                    <select
+                      id={`request-item-${i}`}
+                      aria-label={`Item ${i + 1}`}
+                      value={l.component}
+                      onChange={(e) =>
+                        setLines((v) =>
+                          v.map((x, j) =>
+                            i === j ? { ...x, component: e.target.value } : x,
+                          ),
+                        )
+                      }
+                    >
+                      {r.data?.fields
+                        .find((f) => f.name === "item")
+                        ?.choices.map(([v, label]) => (
+                          <option key={v} value={v}>
+                            {label}
+                          </option>
+                        ))}
+                    </select>
+                  </p>
+                  <p>
+                    <label htmlFor={`request-quantity-${i}`}>Quantity:</label>
+                    <input
+                      id={`request-quantity-${i}`}
+                      aria-label={`Quantity ${i + 1}`}
+                      type="number"
+                      min={1}
+                      max={1000000}
+                      value={l.quantity}
+                      onChange={(e) =>
+                        setLines((v) =>
+                          v.map((x, j) =>
+                            j === i
+                              ? { ...x, quantity: Number(e.target.value) }
+                              : x,
+                          ),
+                        )
+                      }
+                    />
+                  </p>
+                </fieldset>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="secondary"
+              disabled={lines.length >= 10}
+              onClick={() =>
+                setLines((v) => [...v, { component: "", quantity: 1 }])
+              }
+            >
+              + Add another item
+            </button>
+            <p className="muted request-help">
+              Leave unused rows blank. Each shared barcode identifies an item
+              type; quantity counts individual units. Requests do not reserve
+              stock. Items from different departments are split into separate
+              requests for each department.
+            </p>
+            <p>
+              <label htmlFor="request-notes">Purpose / notes:</label>
+              <textarea
+                id="request-notes"
+                rows={3}
+                maxLength={400}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+              />
+            </p>
+          </fieldset>
+          <button disabled={busy}>Submit request</button>
+          <Link className="cancel" to="/requester/">
+            Cancel
+          </Link>
+        </form>
+      </section>
+    </div>
+  );
+}
+
+function RequestsScreen() {
+  const { user, notice } = useContext(Auth);
+  const staff = user?.role !== "requester";
+  const [status, setStatus] = useState(staff ? "pending" : "all"),
+    [q, setQ] = useState(""),
+    [p, setP] = useState(1),
+    [error, setError] = useState(""),
+    [busy, setBusy] = useState(false);
+  const r = useResource<Page<Requisition> & { pending_count?: number }>(
+    `requests/?status=${status}&q=${encodeURIComponent(q)}&page=${p}`,
+  );
+  const allKey = useRef(token());
+  async function cancelAll() {
+    setBusy(true);
+    setError("");
+    try {
+      await api("requests/cancel-all/", "POST", { token: allKey.current });
+      allKey.current = token();
+      r.reload();
+      notice("All pending requests cancelled. History is retained.");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      {staff ? (
+        <>
+          <p className="eyebrow">LAB STORE / REQUEST QUEUE</p>
+          <h1>Item requests</h1>
+          <p className="muted">
+            Issue the remaining quantities together, or reject a request.
+            Cancelled units are excluded. Stock is checked again before issue.
+          </p>
+          <Search
+            className="search panel"
+            value={q}
+            label="Search requests"
+            placeholder="Requester name, roll number, or email"
+            onChange={(v) => {
+              setQ(v);
+              setP(1);
+            }}
+          >
+            <select
+              aria-label="Request status"
+              value={status}
+              onChange={(e) => {
+                setStatus(e.target.value);
+                setP(1);
+              }}
+            >
+              {["pending", "fulfilled", "rejected", "cancelled", "all"].map(
+                (v) => (
+                  <option key={v} value={v}>
+                    {statusLabel(v)}
+                  </option>
+                ),
+              )}
+            </select>
+          </Search>
+        </>
+      ) : (
+        <>
+          <Heading
+            title="My requests"
+            eyebrow="REQUESTER / MY REQUESTS"
+            description="Track your submitted requests and staff decisions."
+          >
+            {!!r.data?.pending_count && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void cancelAll();
+                }}
+              >
+                <button className="danger" disabled={busy}>
+                  Cancel all pending requests ({r.data.pending_count})
+                </button>
+              </form>
+            )}
+            <Link className="button" to="/requester/request/new/">
+              + Create a request
+            </Link>
+          </Heading>
+          {!!r.data?.pending_count && (
+            <p className="muted">
+              Cancel all applies to your pending requests across every page.
+            </p>
+          )}
+        </>
+      )}
+      <ErrorBox message={error || r.error} />
+      {r.data ? (
+        <>
+          {r.data.results.map((req) => (
+            <RequestCard
+              key={req.id}
+              request={req}
+              staff={staff}
+              reload={r.reload}
+            />
+          ))}
+          {!r.data.count && (
+            <section className="panel empty">
+              {staff
+                ? "No requests match this filter."
+                : "No requests yet. Select an in-stock item to get started."}
+            </section>
+          )}
+          <Pager data={r.data} onPage={setP} />
+        </>
+      ) : (
+        !r.error && <Loading />
+      )}
+    </>
+  );
+}
+
+function RequestCard({
+  request: r,
+  staff,
+  reload,
+}: {
+  request: Requisition;
+  staff: boolean;
+  reload: () => void;
+}) {
+  const [quantities, setQuantities] = useState<Record<number, number>>({}),
+    [notes, setNotes] = useState(""),
+    [due, setDue] = useState(""),
+    [error, setError] = useState(""),
+    [busy, setBusy] = useState(false);
+  const keys = useRef({ cancel: token(), "cancel-units": token() });
+  const { notice } = useContext(Auth);
+  async function act(
+    action: "handle" | "cancel" | "cancel-units",
+    decision?: string,
+  ) {
+    setBusy(true);
+    setError("");
+    try {
+      const body =
+        action === "handle"
+          ? { decision, staff_notes: notes, expected_return_date: due }
+          : action === "cancel"
+            ? { token: keys.current.cancel }
+            : {
+                token: keys.current["cancel-units"],
+                ...Object.fromEntries(
+                  Object.entries(quantities).map(([id, n]) => [
+                    "line_" + id,
+                    n,
+                  ]),
+                ),
+              };
+      await api(`requests/${r.id}/${action}/`, "POST", body);
+      notice("Request updated.");
+      reload();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="panel spares">
+      <div className="heading">
+        <div>
+          <h2>
+            {r.reference} <small>{r.department}</small>
+            <span
+              className={`badge ${r.status === "pending" ? "incomplete" : r.status === "cancelled" ? "cancelled" : r.status === "rejected" ? "damaged" : "available"}`}
+            >
+              {r.status_display}
+            </span>
+          </h2>
+          {staff ? (
+            <>
+              <p>
+                <b>
+                  {r.requester.name} · {r.requester.roll}
+                </b>
+                <small>
+                  {r.requester.branch} · {r.requester.course}
+                  {r.requester.specialization
+                    ? ` / ${r.requester.specialization}`
+                    : ""}{" "}
+                  · {r.requester.email}
+                </small>
+              </p>
+              <small>Requested {date(r.created_at)} IST</small>
+            </>
+          ) : (
+            <small>Submitted {date(r.created_at)} IST</small>
+          )}
+        </div>
+        {!staff && r.status === "pending" && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void act("cancel");
+            }}
+          >
+            <button className="danger" disabled={busy}>
+              Cancel request
+            </button>
+          </form>
+        )}
+      </div>
+      <ErrorBox message={error} />
+      {r.notes && <p>{r.notes}</p>}
+      {r.lines.some((l) => l.remaining > 0) && (
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                {[
+                  "Item / department",
+                  "Shared barcode",
+                  "Originally requested",
+                  "Cancelled",
+                  "Remaining quantity",
+                  "Current available",
+                ].map((x) => (
+                  <th key={x}>{x}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {r.lines
+                .filter((l) => l.remaining > 0)
+                .map((l) => (
+                  <tr key={l.id}>
+                    <td>
+                      {l.item}
+                      <small>{l.department_code}</small>
+                    </td>
+                    <td className="mono">{l.barcode}</td>
+                    <td>
+                      {l.quantity} {l.unit}
+                    </td>
+                    <td>
+                      {l.cancelled} {l.unit}
+                    </td>
+                    <td>
+                      <b>
+                        {l.remaining} {l.unit}
+                      </b>
+                    </td>
+                    <td>
+                      {l.available} {l.unit}
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {!staff && r.status === "pending" && (
+        <details className="unit-cancellation">
+          <summary>Cancel units from this request</summary>
+          <div className="form-panel">
+            <p className="muted">
+              Enter the number of units to cancel for each item. Leave other
+              items at zero. The rest of your request stays pending.
+            </p>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void act("cancel-units");
+              }}
+            >
+              {r.lines
+                .filter((l) => l.remaining > 0)
+                .map((l) => (
+                  <p key={l.id}>
+                    <label htmlFor={`cancel-${l.id}`}>
+                      {l.item} ({l.department_code || "Lab store"}):
+                    </label>
+                    <input
+                      id={`cancel-${l.id}`}
+                      aria-label={`Cancel units of ${l.item}`}
+                      type="number"
+                      min={0}
+                      max={l.remaining}
+                      value={quantities[l.id] || 0}
+                      onChange={(e) =>
+                        setQuantities((v) => ({
+                          ...v,
+                          [l.id]: Number(e.target.value),
+                        }))
+                      }
+                    />
+                    <span className="helptext">
+                      {l.remaining} {l.unit} remaining. Enter how many to
+                      cancel.
+                    </span>
+                  </p>
+                ))}
+              <button
+                className="danger"
+                disabled={busy || !Object.values(quantities).some((x) => x > 0)}
+              >
+                Cancel selected units
+              </button>
+            </form>
+          </div>
+        </details>
+      )}
+      {!!r.cancellations.length && (
+        <div className="cancellation-history">
+          <h3>Cancellation history</h3>
+          <ul>
+            {r.cancellations.map((c) => (
+              <li key={c.id}>
+                {date(c.date)} IST · {c.user} cancelled{" "}
+                {c.lines
+                  .map((l) => `${l.quantity} ${l.unit} of ${l.item}`)
+                  .join(", ")}
+                .
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {staff && r.status === "pending" ? (
+        <form className="handle-request" onSubmit={(e) => e.preventDefault()}>
+          <input type="hidden" value="" readOnly />
+          <div>
+            <label htmlFor={`due-${r.id}`}>
+              Expected return date (optional for loans)
+            </label>
+            <input
+              id={`due-${r.id}`}
+              type="date"
+              value={due}
+              onChange={(e) => setDue(e.target.value)}
+            />
+          </div>
+          <div>
+            <label htmlFor={`notes-${r.id}`}>Staff notes</label>
+            <input
+              id={`notes-${r.id}`}
+              maxLength={400}
+              placeholder="Optional issue / rejection notes"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+            />
+          </div>
+          <div className="actions">
+            <button disabled={busy} onClick={() => act("handle", "fulfill")}>
+              Issue requested items
+            </button>
+            <button
+              className="danger"
+              disabled={busy}
+              onClick={() => act("handle", "reject")}
+            >
+              Reject request
+            </button>
+          </div>
+        </form>
+      ) : r.status === "cancelled" ? (
+        <p className="muted">
+          {staff ? "Cancelled by requester" : "Cancelled by you"} on{" "}
+          {date(r.cancelled_at)} IST
+        </p>
+      ) : r.handled_at ? (
+        <p className="muted">
+          {r.status_display}
+          {staff ? ` by ${r.handled_by}` : ""} on {date(r.handled_at)} IST
+          {r.staff_notes ? ` · ${r.staff_notes}` : ""}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+const kindLabels: Record<string, string> = {
+  component: "Item types",
+  department: "Departments",
+  category: "Categories",
+  recipient: "Recipients",
+  course: "Courses",
+  branch: "Branches",
+  specialization: "Specializations",
+};
+function AcademicSections({ data }: { data: CatalogOverview }) {
+  return (
+    <>
+      {[
+        {
+          kind: "course",
+          title: "Courses",
+          description:
+            "Manage the courses available to requesters and students.",
+          heads: ["Course", "Status", ""],
+          empty: "Add a course so students can select it during signup.",
+          rows: (data.courses || []).map((c) => ({
+            id: c.id,
+            cells: [c.name, c.active ? "Active" : "Inactive"],
+          })),
+        },
+        {
+          kind: "specialization",
+          title: "Specializations",
+          description:
+            "Each specialization belongs to one course. Selection is optional for students.",
+          heads: ["Course", "Specialization", "Status", ""],
+          empty: "No specializations configured.",
+          rows: (data.specializations || []).map((c) => ({
+            id: c.id,
+            cells: [c.course, c.name, c.active ? "Active" : "Inactive"],
+          })),
+        },
+        {
+          kind: "branch",
+          title: "Academic branches / disciplines",
+          description:
+            "Student branches are listed separately from inventory-owning departments.",
+          heads: ["Branch", "Offering department", "Status", ""],
+          empty: "Add academic branches for requester signup.",
+          rows: (data.branches || []).map((c) => ({
+            id: c.id,
+            cells: [c.name, c.department, c.active ? "Active" : "Inactive"],
+          })),
+        },
+      ].map((group) => (
+        <section className="panel spares" key={group.kind}>
+          <div className="heading">
+            <div>
+              <h2>{group.title}</h2>
+              <p className="muted">{group.description}</p>
+            </div>
+            <Link
+              className="button secondary"
+              to={`/accounts/superadmin/education/${group.kind}/new/`}
+            >
+              + Add {group.kind}
+            </Link>
+          </div>
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  {group.heads.map((h, i) => (
+                    <th key={i}>{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {group.rows.map((row) => (
+                  <tr key={row.id}>
+                    {row.cells.map((value, i) => (
+                      <td key={i}>{value}</td>
+                    ))}
+                    <td>
+                      <Link
+                        to={`/accounts/superadmin/education/${group.kind}/${row.id}/`}
+                      >
+                        Edit
+                      </Link>
+                    </td>
+                  </tr>
+                ))}
+                {!group.rows.length && (
+                  <tr>
+                    <td colSpan={group.heads.length} className="empty">
+                      {group.empty}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ))}
+    </>
+  );
+}
+function CatalogScreen({ academic = false }: { academic?: boolean }) {
+  const { user } = useContext(Auth);
+  const [q, setQ] = useState(
+      new URLSearchParams(location.search).get("q") || "",
+    ),
+    [p, setP] = useState(1);
+  const r = useResource<CatalogOverview>(
+    `catalog-overview/?q=${encodeURIComponent(q)}&page=${p}`,
+  );
+  if (academic) return <AdminScreen />;
+  return (
+    <>
+      <Heading
+        title="Catalog & recipients"
+        eyebrow="LAB STORE / CATALOG"
+        description="Organize components by department and category, set stock alerts, and register borrowers."
+      >
+        <Link className="button secondary" to="/catalog/component/new/">
+          + Component
+        </Link>
+        <Link className="button" to="/catalog/recipient/new/">
+          + Recipient
+        </Link>
+      </Heading>
+      <ErrorBox message={r.error} />
+      {r.data ? (
+        <>
+          <section className="panel spares">
+            <h2>Components & stock alerts</h2>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    {[
+                      "Component",
+                      "Stock type",
+                      "Available",
+                      "On loan",
+                      "Unavailable units",
+                      "Minimum / alert",
+                      "Settings",
+                    ].map((x) => (
+                      <th key={x}>{x}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {r.data.summary.map((c) => (
+                    <tr key={c.id}>
+                      <td>
+                        {c.name}
+                        <small>
+                          {c.department_code} · {c.category || "Uncategorized"}
+                        </small>
+                      </td>
+                      <td>
+                        {c.stock_type_display}
+                        <small>Unit: {c.unit}</small>
+                      </td>
+                      <td>{c.available}</td>
+                      <td>{c.issued}</td>
+                      <td>{c.blocked}</td>
+                      <td>
+                        {c.minimum_stock_level}
+                        {c.low_stock && (
+                          <>
+                            {" "}
+                            <span className="badge incomplete">Low stock</span>
+                          </>
+                        )}
+                      </td>
+                      <td>
+                        <Link to={`/catalog/component/${c.id}/`}>Edit</Link>
+                      </td>
+                    </tr>
+                  ))}
+                  {!r.data.summary.length && (
+                    <tr>
+                      <td colSpan={7} className="empty">
+                        No components registered.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+          <div className="catalog-grid">
+            <section className="panel spares">
+              <div className="heading">
+                <h2>Departments</h2>
+                {user?.role === "superadmin" && (
+                  <Link to="/accounts/superadmin/departments/new/">
+                    + Add department
+                  </Link>
+                )}
+              </div>
+              {r.data.departments.map((d) => (
+                <div className="catalog-row" key={d.id}>
+                  <div>
+                    <b>
+                      {d.code} · {d.name}
+                    </b>
+                    <small>{d.description}</small>
+                  </div>
+                  {user?.role === "superadmin" && (
+                    <Link to={`/catalog/department/${d.id}/`}>Edit</Link>
+                  )}
+                </div>
+              ))}
+              {!r.data.departments.length && (
+                <p className="muted">
+                  Ask a superadmin to add your department before assigning
+                  stock.
+                </p>
+              )}
+            </section>
+            <section className="panel spares">
+              <div className="heading">
+                <h2>Categories</h2>
+                <Link to="/catalog/category/new/">+ Add category</Link>
+              </div>
+              {r.data.categories.map((c) => (
+                <div className="catalog-row" key={c.id}>
+                  <div>
+                    <b>
+                      {c.name} · {c.code}
+                    </b>
+                    <small>{c.description}</small>
+                  </div>
+                  <Link to={`/catalog/category/${c.id}/`}>Edit</Link>
+                </div>
+              ))}
+              {!r.data.categories.length && (
+                <p className="muted">
+                  Add categories such as Electronic Components or Computing
+                  Hardware.
+                </p>
+              )}
+            </section>
+          </div>
+          <h2>Recipient directory</h2>
+          <p className="muted">
+            These are borrower profiles, separate from staff sign-in accounts.
+            Issue by roll / employee ID to link a registered profile.
+          </p>
+          <section className="panel">
+            <Search
+              value={q}
+              onChange={(v) => {
+                setQ(v);
+                setP(1);
+              }}
+              label="Search recipients"
+              placeholder="Roll / employee ID, name, or email"
+              button="Search recipients"
+            />
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    {[
+                      "Roll / employee ID",
+                      "Name",
+                      "Department",
+                      "Email",
+                      "History",
+                      "",
+                    ].map((x, i) => (
+                      <th key={i}>{x}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {r.data.recipients.results.map((c) => (
+                    <tr key={c.id}>
+                      <td className="mono">{c.identifier}</td>
+                      <td>{c.name}</td>
+                      <td>{c.department}</td>
+                      <td>{c.email}</td>
+                      <td>
+                        <Link
+                          to={`/history/?q=${encodeURIComponent(c.identifier)}`}
+                        >
+                          View transactions
+                        </Link>
+                      </td>
+                      <td>
+                        <Link to={`/catalog/recipient/${c.id}/`}>Edit</Link>
+                      </td>
+                    </tr>
+                  ))}
+                  {!r.data.recipients.count && (
+                    <tr>
+                      <td colSpan={6} className="empty">
+                        No recipients found. You can still issue to a typed roll
+                        number.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <Pager data={r.data.recipients} onPage={setP} />
+          </section>
+        </>
+      ) : (
+        !r.error && <Loading />
+      )}
+    </>
+  );
+}
+
+function CatalogEditor({ kind, id }: { kind: string; id?: string }) {
+  const education = ["course", "branch", "specialization"].includes(kind),
+    newDepartment =
+      kind === "department" &&
+      !id &&
+      location.pathname.startsWith("/accounts/");
+  const title = newDepartment
+    ? "Create department"
+    : `${id ? "Edit" : "Add"} ${kind}`;
+  return (
+    <div className="narrow">
+      <p className="eyebrow">
+        {education
+          ? "SUPERADMIN / STUDENT OPTIONS"
+          : newDepartment
+            ? "SUPERADMIN / DEPARTMENTS"
+            : "LAB STORE / STOCK OPERATIONS"}
+      </p>
+      <h1>{title}</h1>
+      <p className="muted">
+        {education
+          ? "Active courses and specializations appear in requester signup. Disable an option to stop new selections while preserving existing student records."
+          : newDepartment
+            ? "This department will appear in staff signup and department assignment, and in the inventory catalog."
+            : "Catalog records organize stock and link recipients to their loans. Stock type and name stay fixed once a component is created."}
+      </p>
+      <DynamicForm
+        kind={kind}
+        pk={id}
+        endpoint={`catalog/${kind}/${id ? id + "/" : ""}`}
+        submit={
+          education
+            ? "Save option"
+            : newDepartment
+              ? "Create department"
+              : "Save record"
+        }
+        cancelTo={education || newDepartment ? "/accounts/superadmin/" : "/"}
+        onSuccess={() =>
+          href(
+            education || newDepartment ? "/accounts/superadmin/" : "/catalog/",
+          )
+        }
+      />
+    </div>
+  );
+}
+
+function AdminScreen() {
+  const [status, setStatus] = useState(
+      new URLSearchParams(location.search).get("status") || "pending",
+    ),
+    [q, setQ] = useState(new URLSearchParams(location.search).get("q") || ""),
+    [p, setP] = useState(1),
+    [notes, setNotes] = useState<Record<number, string>>({}),
+    [error, setError] = useState(""),
+    [busy, setBusy] = useState(false);
+  const r = useResource<StaffPage>(
+      `staff/?status=${status}&q=${encodeURIComponent(q)}&page=${p}`,
+    ),
+    keys = useRef<Record<string, string>>({});
+  const { notice } = useContext(Auth);
+  const overview = useResource<CatalogOverview>("catalog-overview/");
+  async function act(id: number, action: string, decision?: string) {
+    const k = `${id}-${action}-${decision}`;
+    keys.current[k] ??= token();
+    setBusy(true);
+    setError("");
+    try {
+      await api(`staff/${id}/${action}/`, "POST", {
+        token: keys.current[k],
+        notes: notes[id] || "",
+        ...(decision ? { decision } : {}),
+      });
+      delete keys.current[k];
+      notice("Staff account updated.");
+      r.reload();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <Heading
+        direct
+        title="Superadmin panel"
+        eyebrow="IIT BHILAI / ACCESS MANAGEMENT"
+        description="Review staff account requests and manage departments."
+      >
+        <Link className="button" to="/accounts/superadmin/departments/new/">
+          + Create department
+        </Link>
+      </Heading>
+      <div className="stats">
+        {[
+          ["pending", "Pending requests", "Waiting for your review"],
+          [
+            "approved",
+            "Approved staff",
+            `${r.data?.active_count || 0} active · ${r.data?.inactive_count || 0} deactivated`,
+          ],
+          ["rejected", "Rejected requests", "Access remains disabled"],
+          ["departments", "Departments", "Available for staff selection"],
+        ].map(([key, label, help]) => (
+          <article key={key}>
+            <span>{label}</span>
+            <strong>{r.data?.counts[key] || 0}</strong>
+            <small>{help}</small>
+          </article>
+        ))}
+      </div>
+      <DirectIssue />
+      <h2>Staff applications</h2>
+      <section className="panel">
+        <Search
+          value={q}
+          onChange={(v) => {
+            setQ(v);
+            setP(1);
+          }}
+          label="Search staff applications"
+          placeholder="Search name, email, designation, or department"
+        >
+          <select
+            aria-label="Application status"
+            value={status}
+            onChange={(e) => {
+              setStatus(e.target.value);
+              setP(1);
+            }}
+          >
+            {[
+              ["pending", "Pending approval"],
+              ["approved", "Approved"],
+              ["rejected", "Rejected"],
+              ["inactive", "Deactivated staff"],
+              ["all", "All applications"],
+            ].map(([v, l]) => (
+              <option key={v} value={v}>
+                {l}
+              </option>
+            ))}
+          </select>
+        </Search>
+        <ErrorBox message={error || r.error} />
+        {r.data ? (
+          <>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    {[
+                      "Name / email",
+                      "Department / designation",
+                      "Requested (IST)",
+                      "Status / review",
+                      "Action",
+                    ].map((x) => (
+                      <th key={x}>{x}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {r.data.results.map((a) => (
+                    <tr key={a.id}>
+                      <td>
+                        <b>{a.name}</b>
+                        <small>{a.email}</small>
+                      </td>
+                      <td>
+                        {a.department_title}
+                        <small>{a.designation}</small>
+                      </td>
+                      <td className="nowrap">{date(a.requested_at)}</td>
+                      <td>
+                        <span
+                          className={`badge ${a.status === "pending" ? "incomplete" : a.status === "rejected" ? "damaged" : "available"}`}
+                        >
+                          {a.status === "pending"
+                            ? "Pending approval"
+                            : statusLabel(a.status)}
+                        </span>
+                        {a.status === "approved" && (
+                          <small>
+                            {a.active ? (
+                              "Active"
+                            ) : (
+                              <b className="shortage">Deactivated</b>
+                            )}
+                          </small>
+                        )}
+                        {a.reviewed_at && (
+                          <small>
+                            {a.reviewed_by} · {date(a.reviewed_at)}
+                          </small>
+                        )}
+                        {a.review_notes && <small>{a.review_notes}</small>}
+                      </td>
+                      <td className="staff-actions-cell">
+                        <div className="staff-actions">
+                          {!a.superuser && (
+                            <>
+                              <form
+                                className="review-form"
+                                onSubmit={(e) => e.preventDefault()}
+                              >
+                                <label
+                                  className="sr-only"
+                                  htmlFor={`access-notes-${a.id}`}
+                                >
+                                  {a.status === "pending"
+                                    ? "Review notes"
+                                    : "Account action notes"}{" "}
+                                  for {a.name}
+                                </label>
+                                {a.status === "pending" ? (
+                                  <textarea
+                                    id={`access-notes-${a.id}`}
+                                    rows={2}
+                                    maxLength={500}
+                                    placeholder="Optional review notes"
+                                    value={notes[a.id] || ""}
+                                    onChange={(e) =>
+                                      setNotes((v) => ({
+                                        ...v,
+                                        [a.id]: e.target.value,
+                                      }))
+                                    }
+                                  />
+                                ) : (
+                                  <input
+                                    id={`access-notes-${a.id}`}
+                                    maxLength={500}
+                                    placeholder="Optional action notes"
+                                    value={notes[a.id] || ""}
+                                    onChange={(e) =>
+                                      setNotes((v) => ({
+                                        ...v,
+                                        [a.id]: e.target.value,
+                                      }))
+                                    }
+                                  />
+                                )}
+                                <div className="actions">
+                                  {a.status === "pending" ? (
+                                    <>
+                                      <button
+                                        disabled={busy}
+                                        onClick={() =>
+                                          act(a.id, "review", "approve")
+                                        }
+                                      >
+                                        Approve staff
+                                      </button>
+                                      <button
+                                        className="danger"
+                                        disabled={busy}
+                                        onClick={() =>
+                                          act(a.id, "review", "reject")
+                                        }
+                                      >
+                                        Reject
+                                      </button>
+                                    </>
+                                  ) : a.status === "rejected" ? (
+                                    <button
+                                      disabled={busy}
+                                      onClick={() => act(a.id, "reapprove")}
+                                    >
+                                      Revert rejection &amp; approve
+                                    </button>
+                                  ) : (
+                                    <button
+                                      className={a.active ? "danger" : ""}
+                                      disabled={busy}
+                                      onClick={() =>
+                                        act(
+                                          a.id,
+                                          a.active ? "deactivate" : "activate",
+                                        )
+                                      }
+                                    >
+                                      {a.active
+                                        ? "Deactivate account"
+                                        : "Activate account"}
+                                    </button>
+                                  )}
+                                </div>
+                              </form>
+                              {a.status === "approved" && a.active && (
+                                <Link
+                                  className="staff-department-link"
+                                  to={`/accounts/superadmin/staff/${a.user_id}/department/`}
+                                >
+                                  Change department
+                                </Link>
+                              )}
+                            </>
+                          )}
+                          <details>
+                            <summary>Account history</summary>
+                            {a.history.map((entry, i) => (
+                              <p key={i}>
+                                <b>{entry.action}</b>
+                                <small>
+                                  {date(entry.date)} · {entry.actor}
+                                </small>
+                                {entry.notes && <small>{entry.notes}</small>}
+                              </p>
+                            ))}
+                            {!a.history.length && (
+                              <p className="muted">No account actions yet.</p>
+                            )}
+                          </details>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {!r.data.count && (
+                    <tr>
+                      <td colSpan={5} className="empty">
+                        No staff applications match this filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <Pager data={r.data} onPage={setP} />
+          </>
+        ) : (
+          !r.error && <Loading />
+        )}
+      </section>
+      <ErrorBox message={overview.error} />
+      {overview.data && (
+        <>
+          <section className="panel spares">
+            <div className="heading">
+              <div>
+                <h2>Departments</h2>
+                <p className="muted">
+                  Created departments appear immediately in staff signup and
+                  department assignment.
+                </p>
+              </div>
+              <Link to="/accounts/superadmin/departments/new/">
+                + Create department
+              </Link>
+            </div>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Code</th>
+                    <th>Name</th>
+                    <th>Description</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {overview.data.departments.map((d) => (
+                    <tr key={d.id}>
+                      <td className="mono">{d.code}</td>
+                      <td>{d.name}</td>
+                      <td>{d.description || "—"}</td>
+                      <td>
+                        <Link to={`/catalog/department/${d.id}/`}>Edit</Link>
+                      </td>
+                    </tr>
+                  ))}
+                  {!overview.data.departments.length && (
+                    <tr>
+                      <td colSpan={4} className="empty">
+                        Create the first department so staff can sign up.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+          <AcademicSections data={overview.data} />
+        </>
+      )}
+      {!!r.data?.unassigned.length && (
+        <section className="panel spares">
+          <h2>Existing staff accounts</h2>
+          <p className="muted">
+            Superadmins can access all departments. Other accounts need a
+            department assignment before they can access inventory.
+          </p>
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Name / username</th>
+                  <th>Email</th>
+                  <th>Role</th>
+                </tr>
+              </thead>
+              <tbody>
+                {r.data.unassigned.map((u) => (
+                  <tr key={u.id}>
+                    <td>
+                      {u.name}
+                      <small>{u.username}</small>
+                    </td>
+                    <td>{u.email || "—"}</td>
+                    <td>
+                      {u.superuser ? "Superadmin" : "Staff"}
+                      {!u.active ? " · Inactive" : ""}
+                      {!u.superuser && u.active && (
+                        <small>
+                          <Link
+                            to={`/accounts/superadmin/staff/${u.id}/department/`}
+                          >
+                            Assign department
+                          </Link>
+                        </small>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+    </>
+  );
+}
+
+function AuthScreen({
+  kind,
+}: {
+  kind: "login" | "staff-signup" | "requester-signup";
+}) {
+  const login = kind === "login",
+    staff = kind === "staff-signup";
+  return (
+    <div className="narrow login">
+      <p className="eyebrow">
+        {login
+          ? "WELCOME TO YOUR WORKSPACE"
+          : staff
+            ? "IIT BHILAI / STAFF ACCESS"
+            : "IIT BHILAI / REQUESTER ACCESS"}
+      </p>
+      <h1>
+        {login
+          ? "Sign in"
+          : staff
+            ? "Request a staff account"
+            : "Create a requester account"}
+      </h1>
+      <p className="muted">
+        {login
+          ? "Access your lab inventory, requests, and records."
+          : staff
+            ? "Enter your details below. A superadmin will review your request before you can sign in."
+            : "Select Course → Branch → Specialization, then register to request in-stock lab items. Your account is active immediately; no approval is needed."}
+      </p>
+      <DynamicForm
+        kind={kind}
+        endpoint={
+          login
+            ? "auth/login/"
+            : `auth/signup/${staff ? "staff" : "requester"}/`
+        }
+        submit={
+          login
+            ? "Sign in to workspace"
+            : staff
+              ? "Submit for approval"
+              : "Create account & continue"
+        }
+        onSuccess={(result) => {
+          if (staff) href("/accounts/signup/submitted/");
+          else {
+            const user = (result as Session).user;
+            href(
+              user?.role === "superadmin"
+                ? "/accounts/superadmin/"
+                : user?.role === "requester"
+                  ? "/requester/"
+                  : "/",
+            );
+          }
+        }}
+      />
+      {login ? (
+        <>
+          <div className="auth-divider">
+            <span>New to Lab Inventory?</span>
+          </div>
+          <div className="signup-choices">
+            <Link to="/accounts/requester/signup/">
+              <Icon name="requests" />
+              <span>
+                <b>Requester account</b>
+                <small>Students and borrowers · Instant access</small>
+              </span>
+              <span aria-hidden="true">↗</span>
+            </Link>
+            <Link to="/accounts/signup/">
+              <Icon name="admin" />
+              <span>
+                <b>Request staff access</b>
+                <small>Lab staff · Superadmin approval</small>
+              </span>
+              <span aria-hidden="true">↗</span>
+            </Link>
+          </div>
+        </>
+      ) : staff ? (
+        <>
+          <p className="muted">
+            Student / requester?{" "}
+            <Link to="/accounts/requester/signup/">
+              Create a requester account
+            </Link>
+          </p>
+          <p className="muted">
+            Already approved? <Link to="/accounts/login/">Sign in</Link>
+          </p>
+        </>
+      ) : (
+        <p className="muted">
+          Already registered? <Link to="/accounts/login/">Sign in</Link> · Lab
+          staff? <Link to="/accounts/signup/">Request staff access</Link>
+        </p>
+      )}
+    </div>
+  );
+}
+
+function AssignmentScreen({ id }: { id: string }) {
+  const r = useResource<{ subject: string }>(`schemas/assignment/${id}/`);
+  return (
+    <div className="narrow">
+      <p className="eyebrow">SUPERADMIN / STAFF DEPARTMENT</p>
+      <h1>Assign staff department</h1>
+      <p className="muted">
+        Set the department for {r.data?.subject}. This account can access stock
+        only in the assigned department. Its username and password stay the
+        same.
+      </p>
+      <DynamicForm
+        kind="assignment"
+        pk={id}
+        endpoint={`assignments/${id}/`}
+        submit="Save department assignment"
+        cancelTo="/accounts/superadmin/"
+        onSuccess={() => href("/accounts/superadmin/")}
+      />
+    </div>
+  );
+}
+function Screen({ path, user }: { path: string; user: User }) {
+  if (path === "/accounts/login/") return <AuthScreen kind="login" />;
+  if (path === "/accounts/superadmin/academics/")
+    return user.role === "superadmin" ? (
+      <CatalogScreen academic />
+    ) : (
+      <ErrorBox message="Superadmin access required." />
+    );
+  if (path === "/accounts/superadmin/")
+    return user.role === "superadmin" ? (
+      <AdminScreen />
+    ) : (
+      <ErrorBox message="Superadmin access required." />
+    );
+  const assignment = path.match(
+    /^\/accounts\/superadmin\/(?:assignment\/(\d+)\/|staff\/(\d+)\/department\/)$/,
+  );
+  if (assignment)
+    return <AssignmentScreen id={assignment[1] || assignment[2]} />;
+  const education = path.match(
+    /^\/accounts\/superadmin\/education\/(branch|course|specialization)\/(new|\d+)\/$/,
+  );
+  if (education)
+    return (
+      <CatalogEditor
+        kind={education[1]}
+        id={education[2] === "new" ? undefined : education[2]}
+      />
+    );
+  if (path === "/accounts/superadmin/departments/new/")
+    return <CatalogEditor kind="department" />;
+  if (path === "/requester/cart/") return <CartScreen />;
+  if (path === "/requester/request/new/") return <CustomRequestScreen />;
+  if (path === "/requester/requests/" || path === "/requests/")
+    return <RequestsScreen />;
+  if (path === "/stock/receive/") return <StockForm kind="receive" />;
+  if (path === "/issue/") return <StockForm kind="issue" />;
+  if (path === "/maintenance/") return <StockForm kind="repair" />;
+  if (path === "/return/") return <ReturnScreen />;
+  if (path === "/history/") return <HistoryScreen />;
+  if (path === "/labels/") return <LabelsScreen />;
+  const detail = path.match(/^\/stock\/(\d+)\/$/);
+  if (detail) return <DetailScreen id={detail[1]} />;
+  const catalog = path.match(/^\/catalog\/([^/]+)\/(new|\d+)\/$/);
+  if (catalog)
+    return (
+      <CatalogEditor
+        kind={catalog[1]}
+        id={catalog[2] === "new" ? undefined : catalog[2]}
+      />
+    );
+  if (path === "/catalog/") return <CatalogScreen />;
+  if (path === "/" || path === "/requester/")
+    return <InventoryScreen requester={user.role === "requester"} />;
+  return (
+    <>
+      <Heading title="Page not found" />
+      <Link to="/">Return to inventory</Link>
+    </>
+  );
+}
+function pageTitle(path: string) {
+  if (path === "/") return "Inventory overview";
+  if (path === "/requester/") return "Available items";
+  if (path === "/requester/cart/") return "My cart";
+  if (path === "/requester/requests/") return "My requests";
+  if (path === "/requester/request/new/") return "Custom request";
+  if (path === "/requests/") return "Item requests";
+  if (path === "/stock/receive/") return "Receive stock";
+  if (/^\/stock\/\d+/.test(path)) return "Item record";
+  if (path === "/issue/") return "Issue items";
+  if (path === "/return/") return "Accept return";
+  if (path === "/maintenance/") return "Release repaired stock";
+  if (path === "/history/") return "Transaction history";
+  if (path === "/labels/") return "Print labels";
+  if (path === "/catalog/") return "Catalog & recipients";
+  if (path.startsWith("/catalog/"))
+    return path.includes("/new/")
+      ? "Add catalog record"
+      : "Edit catalog record";
+  if (path.includes("/departments/new/")) return "Create department";
+  if (path.includes("/education/")) return "Academic options";
+  if (path.includes("/assignment/") || path.includes("/staff/"))
+    return "Staff department";
+  if (path.startsWith("/accounts/superadmin")) return "Administration";
+  return "Lab workspace";
+}
+function Footer() {
+  return (
+    <footer className="workspace-footer">
+      <span>IIT Bhilai · Lab operations</span>
+      <span>
+        Internal workspace <span className="footer-dot">·</span> All times IST
+      </span>
+    </footer>
+  );
+}
+function AuthLayout({ children }: { children: ReactNode }) {
+  return (
+    <div className="auth-layout">
+      <aside className="auth-hero">
+        <Link className="brand" to="/accounts/login/">
+          <span className="brand-mark">
+            <Icon name="box" />
+          </span>
+          <span>
+            Lab Inventory<small>IIT BHILAI</small>
+          </span>
+        </Link>
+        <div className="auth-hero-content">
+          <span className="auth-kicker">A WORKSPACE FOR YOUR LAB</span>
+          <h2>
+            Every item.
+            <br />
+            Every issue.
+            <br />
+            <em>Accounted for.</em>
+          </h2>
+          <p>
+            A clear view of lab stock, from the moment it arrives to the moment
+            it returns.
+          </p>
+          <div className="auth-features">
+            <span>
+              <Icon name="scan" /> Barcode-based inventory
+            </span>
+            <span>
+              <Icon name="requests" /> Simple requests and issues
+            </span>
+            <span>
+              <Icon name="history" /> A complete transaction history
+            </span>
+          </div>
+        </div>
+        <div className="auth-hero-footer">
+          <span className="status-dot" /> Indian Institute of Technology Bhilai
+        </div>
+      </aside>
+      <div className="auth-content">
+        <main id="main-content" tabIndex={-1}>
+          {children}
+        </main>
+        <Footer />
+      </div>
+    </div>
+  );
+}
+function App() {
+  const route = usePath(),
+    path = route.split("?")[0];
+  const [user, setUser] = useState<User | null>(null),
+    [loading, setLoading] = useState(true),
+    [error, setError] = useState(""),
+    [message, setMessage] = useState(""),
+    [cartCount, setCount] = useState(0),
+    [menu, setMenu] = useState(false);
+  const messageRoute = useRef("");
+  function notice(text: string) {
+    setMessage(text);
+    queueMicrotask(() => {
+      messageRoute.current = location.pathname + location.search;
+    });
+  }
+  async function refresh() {
+    const current = await api<Session>("session/");
+    setCsrf(current.csrf);
+    setUser(current.user);
+  }
+  async function refreshCart() {
+    try {
+      setCount((await api<Cart>("cart/")).total);
+    } catch {
+      setCount(0);
+    }
+  }
+  useEffect(() => {
+    const expired = () => {
+      notice("Your session ended. Please sign in again.");
+      setUser(null);
+      href("/accounts/login/");
+    };
+    window.addEventListener("portal-session-expired", expired);
+    return () => window.removeEventListener("portal-session-expired", expired);
+  }, []);
+  useEffect(() => {
+    refresh()
+      .catch((e) => setError(e.message))
+      .finally(() => setLoading(false));
+    document.documentElement.classList.add("js");
+  }, []);
+  useEffect(() => {
+    if (user?.role === "requester") void refreshCart();
+    else setCount(0);
+  }, [user?.id]);
+  useEffect(() => {
+    setMenu(false);
+    if (messageRoute.current !== route) setMessage("");
+    document.title = `${pageTitle(path)} · IIT Bhilai Lab Inventory`;
+  }, [route]);
+  useEffect(() => {
+    document.body.classList.toggle("nav-open", menu);
+  }, [menu]);
+  useEffect(() => {
+    document.body.classList.toggle("app-page", !!user);
+    document.body.classList.toggle("auth-page", !user);
+  }, [user]);
+  useEffect(() => {
+    const resize = () => {
+        if (window.innerWidth > 1050) setMenu(false);
+      },
+      escape = (e: KeyboardEvent) => {
+        if (e.key === "Escape") setMenu(false);
+      };
+    window.addEventListener("resize", resize);
+    window.addEventListener("keydown", escape);
+    return () => {
+      window.removeEventListener("resize", resize);
+      window.removeEventListener("keydown", escape);
+    };
+  }, []);
+  async function signOut() {
+    try {
+      await api("auth/logout/", "POST", {});
+      setMessage("");
+      await refresh();
+      href("/accounts/login/");
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+  if (loading)
+    return (
+      <main>
+        <Loading />
+      </main>
+    );
+  if (error)
+    return (
+      <main>
+        <ErrorBox message={error} />
+        <button onClick={() => location.reload()}>Retry connection</button>
+      </main>
+    );
+  const context = { user, refresh, notice, cartCount, refreshCart };
+  const feedback = message ? (
+    <div role="status" className="notice success">
+      <Icon name="check" />
+      <span>{message}</span>
+    </div>
+  ) : null;
+  const submitted = (
+    <div className="narrow login">
+      <p className="eyebrow">IIT BHILAI / STAFF ACCESS</p>
+      <h1>Request submitted</h1>
+      <section className="panel form-panel">
+        <span className="badge incomplete">Pending approval</span>
+        <p>
+          Your staff account is awaiting superadmin approval. You can sign in
+          with your email and password after it is approved.
+        </p>
+        <Link className="button" to="/accounts/login/">
+          Go to sign in
+        </Link>
+      </section>
+    </div>
+  );
+  if (!user)
+    return (
+      <Auth.Provider value={context}>
+        <IconSprite />
+        <a href="#main-content" className="skip-link">
+          Skip to content
+        </a>
+        <AuthLayout>
+          {feedback}
+          {path === "/accounts/signup/submitted/" ? (
+            submitted
+          ) : (
+            <AuthScreen
+              kind={
+                path === "/accounts/signup/"
+                  ? "staff-signup"
+                  : path === "/accounts/requester/signup/"
+                    ? "requester-signup"
+                    : "login"
+              }
+            />
+          )}
+        </AuthLayout>
+      </Auth.Provider>
+    );
+  const role =
+    user.role === "superadmin"
+      ? "Superadmin"
+      : user.role === "staff"
+        ? "Staff"
+        : "Requester";
+  const scope =
+    user.role === "superadmin"
+      ? "All departments"
+      : user.role === "staff"
+        ? user.department_code || "Department not assigned"
+        : user.roll || "Lab workspace";
+  const initials = user.name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((x) => x[0])
+    .join("")
+    .toUpperCase();
+  const nav = (to: string, label: string, icon: string, active: boolean) => (
+    <Link
+      to={to}
+      className={`side-link${active ? " is-active" : ""}`}
+      aria-current={active ? "page" : undefined}
+    >
+      <Icon name={icon} />
+      {label}
+    </Link>
+  );
+  const inventoryActive =
+    path === "/" ||
+    path.startsWith("/stock/") ||
+    path === "/labels/" ||
+    path === "/maintenance/";
+  return (
+    <Auth.Provider value={context}>
+      <IconSprite />
+      <a className="skip-link" href="#main-content">
+        Skip to content
+      </a>
+      <aside
+        className="app-sidebar"
+        id="app-sidebar"
+        aria-label="Workspace navigation"
+      >
+        <div className="sidebar-brand">
+          <Link
+            className="brand"
+            to={user.role === "requester" ? "/requester/" : "/"}
+          >
+            <span className="brand-mark">
+              <Icon name="box" />
+            </span>
+            <span>
+              Lab Inventory<small>IIT BHILAI</small>
+            </span>
+          </Link>
+          <button
+            className="icon-button nav-close"
+            type="button"
+            aria-label="Close navigation"
+            onClick={() => setMenu(false)}
+          >
+            <Icon name="close" />
+          </button>
+        </div>
+        <nav className="sidebar-nav" aria-label="Main navigation">
+          <p className="nav-section-title">Workspace</p>
+          {user.role !== "requester" ? (
+            <>
+              {nav("/", "Inventory", "grid", inventoryActive)}
+              {nav(
+                "/requests/",
+                "Item requests",
+                "requests",
+                path === "/requests/",
+              )}
+              <p className="nav-section-title">Stock operations</p>
+              {nav("/issue/", "Issue items", "issue", path === "/issue/")}
+              {nav(
+                "/stock/receive/",
+                "Receive stock",
+                "box",
+                path === "/stock/receive/",
+              )}
+              {nav("/return/", "Accept return", "return", path === "/return/")}
+              {nav(
+                "/maintenance/",
+                "Release repaired stock",
+                "repair",
+                path === "/maintenance/",
+              )}
+              <p className="nav-section-title">Records</p>
+              {nav(
+                "/history/",
+                "Transaction history",
+                "history",
+                path === "/history/",
+              )}
+              {nav(
+                "/catalog/",
+                "Catalog & recipients",
+                "catalog",
+                path.startsWith("/catalog/"),
+              )}
+              {user.role === "superadmin" && (
+                <>
+                  <p className="nav-section-title">Administration</p>
+                  {nav(
+                    "/accounts/superadmin/",
+                    "Superadmin",
+                    "admin",
+                    path.startsWith("/accounts/superadmin/"),
+                  )}
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              {nav(
+                "/requester/",
+                "Available items",
+                "grid",
+                path === "/requester/",
+              )}
+              {nav(
+                "/requester/cart/",
+                "My cart",
+                "cart",
+                path === "/requester/cart/",
+              )}
+              {nav(
+                "/requester/requests/",
+                "My requests",
+                "requests",
+                path === "/requester/requests/",
+              )}
+              <p className="nav-section-title">Requests</p>
+              {nav(
+                "/requester/request/new/",
+                "Custom request",
+                "plus",
+                path === "/requester/request/new/",
+              )}
+            </>
+          )}
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="workspace-label">
+            <span className="status-dot" /> {role} workspace
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void signOut();
+            }}
+          >
+            <button className="signout" type="submit">
+              <Icon name="logout" />
+              Sign out
+            </button>
+          </form>
+          <small className="sidebar-institute">
+            Indian Institute of Technology Bhilai
+          </small>
+        </div>
+      </aside>
+      <button
+        className="nav-backdrop"
+        aria-label="Close navigation"
+        hidden={!menu}
+        onClick={() => setMenu(false)}
+      />
+      <div className="workspace" id="workspace">
+        <header className="topbar">
+          <div className="topbar-start">
+            <button
+              type="button"
+              className="icon-button menu-toggle"
+              aria-label="Open navigation"
+              aria-controls="app-sidebar"
+              aria-expanded={menu}
+              onClick={() => setMenu(true)}
+            >
+              <Icon name="menu" />
+            </button>
+            <div className="breadcrumbs">
+              <span>Workspace</span>
+              <span className="breadcrumb-divider">/</span>
+              <b>{pageTitle(path)}</b>
+            </div>
+          </div>
+          <div className="topbar-end">
+            <span className="scope-chip">
+              <Icon name="building" />
+              {scope}
+            </span>
+            <div className="account">
+              <span className="avatar">{initials}</span>
+              <span className="account-name">
+                {user.name}
+                <small>{user.designation || role}</small>
+              </span>
+            </div>
+            {user.role === "requester" && (
+              <Link
+                className="header-cart"
+                to="/requester/cart/"
+                aria-label={`View cart, ${cartCount} item${cartCount === 1 ? "" : "s"}`}
+                aria-current={path === "/requester/cart/" ? "page" : undefined}
+              >
+                <span className="header-cart-symbol">
+                  <Icon name="cart" />
+                  <span className="header-cart-count" aria-hidden="true">
+                    {cartCount}
+                  </span>
+                </span>
+                <span className="header-cart-label">Cart</span>
+              </Link>
+            )}
+          </div>
+        </header>
+        <main id="main-content" tabIndex={-1}>
+          {feedback}
+          <Screen key={route} path={path} user={user} />
+        </main>
+        <Footer />
+      </div>
+    </Auth.Provider>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(<App />);
