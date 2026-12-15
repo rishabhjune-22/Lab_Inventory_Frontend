@@ -64,7 +64,7 @@ with sync_playwright() as pw:
     expect(staff.locator('tbody tr')).to_have_count(3)
     expect(staff.locator('tbody')).not_to_contain_text('Mechanical Engineering')
     checked('Staff inventory is restricted to the saved department')
-    go(staff,'/stock/receive/');field(staff,'Item type / component name','BC547 transistor');field(staff,'Individual units received',100)
+    go(staff,'/stock/receive/');select(staff,'Item type / component name','Keyboard (TYP-000002)');expect(staff.get_by_label(re.compile('^Unit'))).to_have_value('units');select(staff,'Item type / component name','+ Add new item type...');field(staff,'New item type / component name','BC547 transistor');expect(staff.get_by_label(re.compile('^Unit'))).to_have_value('pcs');field(staff,'Individual units received',100)
     staff.get_by_role('button',name='Receive stock & print label').click()
     expect(staff.get_by_role('heading',name='Shared item-type labels')).to_be_visible();expect(staff.locator('.label')).to_have_count(1)
     label_code=staff.locator('.label strong').inner_text()

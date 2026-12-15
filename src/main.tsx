@@ -9,12 +9,22 @@ import React, {
 } from "react";
 import { createRoot } from "react-dom/client";
 
-import { api, ApiError, setCsrf, token, addScan, quantityValid } from "./api";
+import {
+  api,
+  ApiError,
+  setCsrf,
+  token,
+  addScan,
+  quantityValid,
+  resolveReceiveSelection,
+} from "./api";
 import type {
   User,
   Session,
   Field,
   Values,
+  ItemTypeOption,
+  ExistingComponentDefaults,
   Options,
   Stock,
   Inventory,
@@ -27,6 +37,7 @@ import type {
   StaffPage,
   CatalogRow,
   CatalogOverview,
+  AuditLogPage,
 } from "./types";
 import "./styles.css";
 import originalIcons from "./theme/icons.html?raw";
@@ -333,17 +344,24 @@ function DynamicForm({
   className?: string;
 }) {
   const { refresh, notice } = useContext(Auth);
-  const resource = useResource<{ fields: Field[] }>(
-    `schemas/${kind}/${pk ? pk + "/" : ""}`,
-  );
+  const resource = useResource<{
+    fields: Field[];
+    item_types?: ItemTypeOption[];
+    existing_components?: ExistingComponentDefaults[];
+  }>(`schemas/${kind}/${pk ? pk + "/" : ""}`);
   const options = useResource<Options>("options/");
   const [values, setValues] = useState<Values>({}),
+    [customItemName, setCustomItemName] = useState(false),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [scan, setScan] = useState(""),
     [scanStatus, setScanStatus] = useState("");
   const key = useRef(token()),
-    uncertain = useRef<Values | null>(null);
+    uncertain = useRef<Values | null>(null),
+    receiveDefaults = useRef<Values>({});
+  const itemTypes = kind === "receive" ? (resource.data?.item_types ?? []) : [];
+  const existingComponents =
+    kind === "receive" ? (resource.data?.existing_components ?? []) : [];
   useEffect(() => {
     if (resource.data) {
       const v: Values = {};
@@ -357,7 +375,23 @@ function DynamicForm({
               : f.type === "select"
                 ? (f.choices[0]?.[0] ?? "")
                 : "");
-      setValues({ ...v, ...initial });
+      const merged = { ...v, ...initial };
+      if (kind === "receive") {
+        receiveDefaults.current = {
+          category: v.category ?? "",
+          stock_type: v.stock_type ?? "reusable",
+          unit: v.unit ?? "pcs",
+          location: v.location ?? "Lab store",
+        };
+        const list = resource.data.item_types ?? [];
+        const initName = String(merged.name ?? "");
+        setCustomItemName(
+          Boolean(initName && list.length > 0 && !list.some((t) => t.name === initName)),
+        );
+      } else {
+        setCustomItemName(false);
+      }
+      setValues(merged);
       key.current = token();
       uncertain.current = null;
     }
@@ -370,7 +404,17 @@ function DynamicForm({
         ? { branch: "", specialization: "" }
         : name === "branch"
           ? { specialization: "" }
-          : {}),
+          : kind === "receive" &&
+              name === "department" &&
+              !customItemName &&
+              String(v.name ?? "")
+            ? resolveReceiveSelection(
+                String(v.name ?? ""),
+                value,
+                existingComponents,
+                receiveDefaults.current,
+              )
+            : {}),
     }));
   async function save(e: FormEvent) {
     e.preventDefault();
@@ -584,7 +628,67 @@ function DynamicForm({
                     {f.label}
                     {f.label.endsWith(":") ? "" : ":"}
                   </label>
-                  {f.type === "select" || f.type === "multiselect" ? (
+                  {kind === "receive" &&
+                  f.name === "name" &&
+                  itemTypes.length > 0 ? (
+                    <>
+                      <select
+                        id={id}
+                        name={customItemName ? "name_choice" : f.name}
+                        required={!customItemName && f.required}
+                        disabled={props.disabled}
+                        value={customItemName ? "__new__" : String(value)}
+                        onChange={(e) => {
+                          const chosen = e.target.value;
+                          if (chosen === "__new__") {
+                            setCustomItemName(true);
+                            setValues((v) => ({
+                              ...v,
+                              name: "",
+                              ...receiveDefaults.current,
+                            }));
+                          } else {
+                            setCustomItemName(false);
+                            setValues((v) => ({
+                              ...v,
+                              name: chosen,
+                              ...(chosen
+                                ? resolveReceiveSelection(
+                                    chosen,
+                                    v.department,
+                                    existingComponents,
+                                    receiveDefaults.current,
+                                  )
+                                : receiveDefaults.current),
+                            }));
+                          }
+                        }}
+                      >
+                        <option value="">Select existing item type</option>
+                        {itemTypes.map((t) => (
+                          <option key={t.id} value={t.name}>
+                            {t.name} ({t.barcode})
+                          </option>
+                        ))}
+                        <option value="__new__">+ Add new item type...</option>
+                      </select>
+                      {customItemName && (
+                        <input
+                          className="receive-custom-name"
+                          name={f.name}
+                          type="text"
+                          aria-label="New item type / component name"
+                          placeholder="Enter new item type / component name"
+                          maxLength={props.maxLength ?? undefined}
+                          required={f.required}
+                          disabled={props.disabled}
+                          autoFocus
+                          value={String(value)}
+                          onChange={(e) => change(f.name, e.target.value)}
+                        />
+                      )}
+                    </>
+                  ) : f.type === "select" || f.type === "multiselect" ? (
                     <select
                       {...props}
                       multiple={f.type === "multiselect"}
@@ -2337,6 +2441,131 @@ function AcademicSections({ data }: { data: CatalogOverview }) {
     </>
   );
 }
+function SoftDeleteAction({
+  kind,
+  id,
+  label,
+  onDone,
+}: {
+  kind: "item-type" | "department";
+  id: number;
+  label: string;
+  onDone: () => void;
+}) {
+  const { notice } = useContext(Auth);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const actionKey = useRef(token());
+  async function remove() {
+    setBusy(true);
+    setError("");
+    try {
+      await api(`catalog/${kind}/${id}/`, "DELETE", {
+        token: actionKey.current,
+      });
+      actionKey.current = token();
+      setConfirming(false);
+      notice(
+        kind === "department"
+          ? `Department "${label}" moved to deleted archive (soft delete).`
+          : `Item type "${label}" moved to deleted archive (soft delete).`,
+      );
+      onDone();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <span className="inline-confirm">
+      {confirming ? (
+        <>
+          <button
+            type="button"
+            className="danger small-action"
+            disabled={busy}
+            onClick={remove}
+          >
+            {busy ? "Deleting…" : "Confirm delete"}
+          </button>
+          <button
+            type="button"
+            className="secondary small-action"
+            disabled={busy}
+            onClick={() => {
+              setConfirming(false);
+              setError("");
+            }}
+          >
+            Cancel
+          </button>
+        </>
+      ) : (
+        <button
+          type="button"
+          className="danger small-action"
+          onClick={() => setConfirming(true)}
+        >
+          Delete
+        </button>
+      )}
+      {error && <small className="shortage">{error}</small>}
+    </span>
+  );
+}
+
+function RestoreAction({
+  kind,
+  id,
+  label,
+  onDone,
+}: {
+  kind: "item-type" | "department";
+  id: number;
+  label: string;
+  onDone: () => void;
+}) {
+  const { notice } = useContext(Auth);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const actionKey = useRef(token());
+  async function restore() {
+    setBusy(true);
+    setError("");
+    try {
+      await api(`catalog/${kind}/${id}/restore/`, "POST", {
+        token: actionKey.current,
+      });
+      actionKey.current = token();
+      notice(
+        kind === "department"
+          ? `Department "${label}" restored.`
+          : `Item type "${label}" restored.`,
+      );
+      onDone();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <span className="inline-confirm">
+      <button
+        type="button"
+        className="secondary small-action"
+        disabled={busy}
+        onClick={restore}
+      >
+        {busy ? "Restoring…" : "Restore"}
+      </button>
+      {error && <small className="shortage">{error}</small>}
+    </span>
+  );
+}
+
 function CatalogScreen({ academic = false }: { academic?: boolean }) {
   const { user } = useContext(Auth);
   const [q, setQ] = useState(
@@ -2443,7 +2672,15 @@ function CatalogScreen({ academic = false }: { academic?: boolean }) {
                     <small>{d.description}</small>
                   </div>
                   {user?.role === "superadmin" && (
-                    <Link to={`/catalog/department/${d.id}/`}>Edit</Link>
+                    <div className="catalog-actions">
+                      <Link to={`/catalog/department/${d.id}/`}>Edit</Link>
+                      <SoftDeleteAction
+                        kind="department"
+                        id={d.id}
+                        label={d.name}
+                        onDone={r.reload}
+                      />
+                    </div>
                   )}
                 </div>
               ))}
@@ -2453,6 +2690,33 @@ function CatalogScreen({ academic = false }: { academic?: boolean }) {
                   stock.
                 </p>
               )}
+              {user?.role === "superadmin" &&
+                !!r.data.archived_departments?.length && (
+                  <details className="archived-details">
+                    <summary>
+                      Deleted departments ({r.data.archived_departments.length})
+                    </summary>
+                    {r.data.archived_departments.map((d) => (
+                      <div className="catalog-row" key={d.id}>
+                        <div>
+                          <b>
+                            {d.code} · {d.name}
+                          </b>
+                          <small>
+                            Deleted{" "}
+                            {d.deleted_at ? date(d.deleted_at) : "previously"}
+                          </small>
+                        </div>
+                        <RestoreAction
+                          kind="department"
+                          id={d.id}
+                          label={d.name}
+                          onDone={r.reload}
+                        />
+                      </div>
+                    ))}
+                  </details>
+                )}
             </section>
             <section className="panel spares">
               <div className="heading">
@@ -2478,6 +2742,60 @@ function CatalogScreen({ academic = false }: { academic?: boolean }) {
               )}
             </section>
           </div>
+          <section className="panel spares">
+            <div className="heading">
+              <h2>Item types</h2>
+              <Link to="/catalog/item-type/new/">+ Add item type</Link>
+            </div>
+            {(r.data.item_types ?? []).map((t) => (
+              <div className="catalog-row" key={t.id}>
+                <div>
+                  <b>
+                    <span className="mono">{t.barcode}</span> · {t.name}
+                  </b>
+                </div>
+                <div className="catalog-actions">
+                  <Link to={`/catalog/item-type/${t.id}/`}>Edit</Link>
+                  <SoftDeleteAction
+                    kind="item-type"
+                    id={t.id}
+                    label={t.name}
+                    onDone={r.reload}
+                  />
+                </div>
+              </div>
+            ))}
+            {!(r.data.item_types ?? []).length && (
+              <p className="muted">
+                No item types registered yet. Add one here or via Receive stock.
+              </p>
+            )}
+            {!!r.data.archived_item_types?.length && (
+              <details className="archived-details">
+                <summary>
+                  Deleted item types ({r.data.archived_item_types.length})
+                </summary>
+                {r.data.archived_item_types.map((t) => (
+                  <div className="catalog-row" key={t.id}>
+                    <div>
+                      <b>
+                        <span className="mono">{t.barcode}</span> · {t.name}
+                      </b>
+                      <small>
+                        Deleted {t.deleted_at ? date(t.deleted_at) : "previously"}
+                      </small>
+                    </div>
+                    <RestoreAction
+                      kind="item-type"
+                      id={t.id}
+                      label={t.name}
+                      onDone={r.reload}
+                    />
+                  </div>
+                ))}
+              </details>
+            )}
+          </section>
           <h2>Recipient directory</h2>
           <p className="muted">
             These are borrower profiles, separate from staff sign-in accounts.
@@ -2555,10 +2873,11 @@ function CatalogEditor({ kind, id }: { kind: string; id?: string }) {
     newDepartment =
       kind === "department" &&
       !id &&
-      location.pathname.startsWith("/accounts/");
+      location.pathname.startsWith("/accounts/"),
+    kindLabel = kind === "item-type" ? "item type" : kind;
   const title = newDepartment
     ? "Create department"
-    : `${id ? "Edit" : "Add"} ${kind}`;
+    : `${id ? "Edit" : "Add"} ${kindLabel}`;
   return (
     <div className="narrow">
       <p className="eyebrow">
@@ -2574,7 +2893,9 @@ function CatalogEditor({ kind, id }: { kind: string; id?: string }) {
           ? "Active courses and specializations appear in requester signup. Disable an option to stop new selections while preserving existing student records."
           : newDepartment
             ? "This department will appear in staff signup and department assignment, and in the inventory catalog."
-            : "Catalog records organize stock and link recipients to their loans. Stock type and name stay fixed once a component is created."}
+            : kind === "item-type"
+              ? "Item types define shared names and TYP barcodes across departments. Renaming updates linked department stock records."
+              : "Catalog records organize stock and link recipients to their loans. Stock type and name stay fixed once a component is created."}
       </p>
       <DynamicForm
         kind={kind}
@@ -2587,13 +2908,35 @@ function CatalogEditor({ kind, id }: { kind: string; id?: string }) {
               ? "Create department"
               : "Save record"
         }
-        cancelTo={education || newDepartment ? "/accounts/superadmin/" : "/"}
+        cancelTo={education || newDepartment ? "/accounts/superadmin/" : "/catalog/"}
         onSuccess={() =>
           href(
             education || newDepartment ? "/accounts/superadmin/" : "/catalog/",
           )
         }
       />
+      {id && (kind === "item-type" || kind === "department") && (
+        <section className="panel form-panel">
+          <div className="catalog-row">
+            <div>
+              <b>Delete this {kindLabel}</b>
+              <small>
+                Soft-deletes the {kindLabel} from active dropdowns and lists while preserving historical audit and loan records.
+              </small>
+            </div>
+            <SoftDeleteAction
+              kind={kind as "item-type" | "department"}
+              id={Number(id)}
+              label={`${kindLabel} #${id}`}
+              onDone={() =>
+                href(
+                  kind === "department" ? "/accounts/superadmin/" : "/catalog/",
+                )
+              }
+            />
+          </div>
+        </section>
+      )}
     </div>
   );
 }
@@ -2641,6 +2984,9 @@ function AdminScreen() {
         eyebrow="IIT BHILAI / ACCESS MANAGEMENT"
         description="Review staff account requests and manage departments."
       >
+        <Link className="button secondary" to="/accounts/superadmin/audit-logs/">
+          Audit logs
+        </Link>
         <Link className="button" to="/accounts/superadmin/departments/new/">
           + Create department
         </Link>
@@ -2919,7 +3265,15 @@ function AdminScreen() {
                       <td>{d.name}</td>
                       <td>{d.description || "—"}</td>
                       <td>
-                        <Link to={`/catalog/department/${d.id}/`}>Edit</Link>
+                        <div className="catalog-actions">
+                          <Link to={`/catalog/department/${d.id}/`}>Edit</Link>
+                          <SoftDeleteAction
+                            kind="department"
+                            id={d.id}
+                            label={d.name}
+                            onDone={overview.reload}
+                          />
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -2933,6 +3287,31 @@ function AdminScreen() {
                 </tbody>
               </table>
             </div>
+            {!!overview.data.archived_departments?.length && (
+              <details className="archived-details" style={{ padding: "0 23px 16px" }}>
+                <summary>
+                  Deleted departments ({overview.data.archived_departments.length})
+                </summary>
+                {overview.data.archived_departments.map((d) => (
+                  <div className="catalog-row" key={d.id}>
+                    <div>
+                      <b>
+                        {d.code} · {d.name}
+                      </b>
+                      <small>
+                        Deleted {d.deleted_at ? date(d.deleted_at) : "previously"}
+                      </small>
+                    </div>
+                    <RestoreAction
+                      kind="department"
+                      id={d.id}
+                      label={d.name}
+                      onDone={overview.reload}
+                    />
+                  </div>
+                ))}
+              </details>
+            )}
           </section>
           <AcademicSections data={overview.data} />
         </>
@@ -2981,6 +3360,131 @@ function AdminScreen() {
           </div>
         </section>
       )}
+    </>
+  );
+}
+
+function AuditLogsScreen() {
+  const [category, setCategory] = useState(
+      new URLSearchParams(location.search).get("category") || "all",
+    ),
+    [q, setQ] = useState(new URLSearchParams(location.search).get("q") || ""),
+    [p, setP] = useState(1);
+  const r = useResource<AuditLogPage>(
+    `audit-logs/?category=${encodeURIComponent(category)}&q=${encodeURIComponent(q)}&page=${p}`,
+  );
+  const categories: [string, string][] = [
+    ["all", "All"],
+    ["stock", "Stock"],
+    ["catalog", "Catalog"],
+    ["request", "Requests"],
+    ["admin", "Administration"],
+    ["auth", "Authentication"],
+    ["scanner", "Scanner"],
+  ];
+  return (
+    <>
+      <Heading
+        title="Audit logs"
+        eyebrow="SUPERADMIN / SYSTEM AUDIT TRAIL"
+        description="Monitor every authentication, stock, catalog, requisition, scanner, and administration operation."
+      >
+        <Link className="button secondary" to="/accounts/superadmin/">
+          Back to Superadmin
+        </Link>
+      </Heading>
+      <section className="panel">
+        <div className="audit-filters">
+          {categories.map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className={`secondary small-action ${category === key ? "active" : ""}`}
+              onClick={() => {
+                setCategory(key);
+                setP(1);
+              }}
+            >
+              {label}
+              {r.data?.counts && key in r.data.counts
+                ? ` (${r.data.counts[key]})`
+                : ""}
+            </button>
+          ))}
+        </div>
+        <Search
+          value={q}
+          onChange={(x) => {
+            setQ(x);
+            setP(1);
+          }}
+          label="Search audit logs"
+          placeholder="Actor, action, target, department, details, or IP"
+        />
+        <ErrorBox message={r.error} />
+        {r.data ? (
+          <>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    {[
+                      "Date (IST) / Actor",
+                      "Category",
+                      "Action",
+                      "Target",
+                      "Department",
+                      "Details",
+                    ].map((x) => (
+                      <th key={x}>{x}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {r.data.results.map((entry) => (
+                    <tr key={entry.id}>
+                      <td className="nowrap">
+                        {date(entry.created_at)}
+                        <small>
+                          {entry.actor_name} ({entry.actor_role})
+                          {entry.ip_address ? ` · ${entry.ip_address}` : ""}
+                        </small>
+                      </td>
+                      <td>
+                        <span className="badge available">
+                          {entry.category_display}
+                        </span>
+                      </td>
+                      <td className="mono">{entry.action}</td>
+                      <td>
+                        {entry.target_label || "—"}
+                        {entry.target_type && (
+                          <small>
+                            {entry.target_type}
+                            {entry.target_id ? ` #${entry.target_id}` : ""}
+                          </small>
+                        )}
+                      </td>
+                      <td className="mono">{entry.department_code || "—"}</td>
+                      <td>{entry.details || "—"}</td>
+                    </tr>
+                  ))}
+                  {!r.data.results.length && (
+                    <tr>
+                      <td colSpan={6} className="empty">
+                        No audit log entries match this filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <Pager data={r.data} onPage={setP} />
+          </>
+        ) : (
+          !r.error && <Loading />
+        )}
+      </section>
     </>
   );
 }
@@ -3113,6 +3617,12 @@ function AssignmentScreen({ id }: { id: string }) {
 }
 function Screen({ path, user }: { path: string; user: User }) {
   if (path === "/accounts/login/") return <AuthScreen kind="login" />;
+  if (path === "/accounts/superadmin/audit-logs/")
+    return user.role === "superadmin" ? (
+      <AuditLogsScreen />
+    ) : (
+      <ErrorBox message="Superadmin access required." />
+    );
   if (path === "/accounts/superadmin/academics/")
     return user.role === "superadmin" ? (
       <CatalogScreen academic />
@@ -3195,6 +3705,7 @@ function pageTitle(path: string) {
   if (path.includes("/education/")) return "Academic options";
   if (path.includes("/assignment/") || path.includes("/staff/"))
     return "Staff department";
+  if (path === "/accounts/superadmin/audit-logs/") return "Audit logs";
   if (path.startsWith("/accounts/superadmin")) return "Administration";
   return "Lab workspace";
 }
@@ -3514,7 +4025,14 @@ function App() {
                     "/accounts/superadmin/",
                     "Superadmin",
                     "admin",
-                    path.startsWith("/accounts/superadmin/"),
+                    path.startsWith("/accounts/superadmin/") &&
+                      path !== "/accounts/superadmin/audit-logs/",
+                  )}
+                  {nav(
+                    "/accounts/superadmin/audit-logs/",
+                    "Audit logs",
+                    "history",
+                    path === "/accounts/superadmin/audit-logs/",
                   )}
                 </>
               )}

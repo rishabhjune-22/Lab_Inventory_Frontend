@@ -26,3 +26,42 @@
     display: none !important;
   }
 }
+.receive-custom-name {
+  margin-top: 10px;
+}
+.catalog-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.inline-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.button.small-action,
+button.small-action {
+  padding: 5px 10px;
+  font-size: 11px;
+}
+.archived-details {
+  margin-top: 14px;
+}
+.archived-details summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+.audit-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 14px 23px 0;
+}
+.audit-filters button.active {
+  background: var(--green);
+  color: #fff;
+  border-color: var(--green);
+}

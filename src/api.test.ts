@@ -7,6 +7,7 @@ import {
   setCsrf,
   token,
   ApiError,
+  resolveReceiveSelection,
 } from "./api";
 afterEach(() => vi.unstubAllGlobals());
 describe("shared quantity workflows", () => {
@@ -91,5 +92,41 @@ describe("REST transport", () => {
     await expect(api("stock/issue/", "POST", {})).rejects.toMatchObject({
       status: 0,
     });
+  });
+});
+
+describe("receive stock item type selection", () => {
+  const existing = [
+    {
+      item_type_id: 2,
+      name: "Keyboard",
+      department: "1",
+      category: "4",
+      stock_type: "reusable",
+      unit: "units",
+      location: "Shelf B",
+    },
+  ];
+  const defaults = {
+    category: "",
+    stock_type: "reusable",
+    unit: "pcs",
+    location: "Lab store",
+  };
+  it("applies matching department component defaults when an existing item type is selected", () => {
+    expect(resolveReceiveSelection("Keyboard", "1", existing, defaults)).toEqual({
+      category: "4",
+      stock_type: "reusable",
+      unit: "units",
+      location: "Shelf B",
+    });
+  });
+  it("falls back to form defaults when the item type does not exist in the chosen department", () => {
+    expect(resolveReceiveSelection("Keyboard", "2", existing, defaults)).toEqual(
+      defaults,
+    );
+    expect(resolveReceiveSelection("", "1", existing, defaults)).toEqual(
+      defaults,
+    );
   });
 });

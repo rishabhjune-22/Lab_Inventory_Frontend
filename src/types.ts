@@ -30,6 +30,20 @@ export interface Field {
   maxLength: number | null;
   choices: [string, string][];
 }
+export interface ItemTypeOption {
+  id: number;
+  name: string;
+  barcode: string;
+}
+export interface ExistingComponentDefaults {
+  item_type_id: number;
+  name: string;
+  department: string;
+  category: string;
+  stock_type: string;
+  unit: string;
+  location: string;
+}
 export interface Options {
   departments: { id: number; name: string; code: string }[];
   courses: { id: number; name: string; branches: number[] }[];
@@ -189,6 +203,24 @@ export interface CatalogRow {
   fields: Values;
 }
 
+export interface AuditLogEntry {
+  id: number;
+  created_at: string;
+  actor_name: string;
+  actor_role: string;
+  category: string;
+  category_display: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  target_label: string;
+  department_code: string;
+  details: string;
+  ip_address: string;
+}
+export interface AuditLogPage extends Page<AuditLogEntry> {
+  counts: Record<string, number>;
+}
 export interface CatalogOverview {
   summary: (Stock & { issued: number; low_stock: boolean })[];
   departments: {
@@ -197,6 +229,15 @@ export interface CatalogOverview {
     name: string;
     description: string;
   }[];
+  archived_departments?: {
+    id: number;
+    code: string;
+    name: string;
+    description: string;
+    deleted_at: string | null;
+  }[];
+  item_types?: ItemTypeOption[];
+  archived_item_types?: (ItemTypeOption & { deleted_at: string | null })[];
   categories: { id: number; code: string; name: string; description: string }[];
   recipients: Page<{
     id: number;

@@ -98,3 +98,36 @@ export function quantityValid(value: number, available: number) {
     value <= Math.min(available, 1000000)
   );
 }
+
+import type { ExistingComponentDefaults, Values } from "./types";
+
+export function resolveReceiveSelection(
+  name: string,
+  department: Values[string] | undefined,
+  existingComponents: ExistingComponentDefaults[],
+  defaults: Values,
+): Values {
+  const normalized = name.trim().toLowerCase();
+  const dept = String(department ?? "");
+  const match = normalized
+    ? existingComponents.find(
+        (c) =>
+          c.name.trim().toLowerCase() === normalized &&
+          String(c.department) === dept,
+      )
+    : undefined;
+  if (match) {
+    return {
+      category: match.category,
+      stock_type: match.stock_type,
+      unit: match.unit,
+      location: match.location,
+    };
+  }
+  return {
+    category: defaults.category ?? "",
+    stock_type: defaults.stock_type ?? "reusable",
+    unit: defaults.unit ?? "pcs",
+    location: defaults.location ?? "Lab store",
+  };
+}
