@@ -8,6 +8,7 @@ import {
   token,
   ApiError,
   resolveReceiveSelection,
+  mergeScanIntoCodes,
 } from "./api";
 afterEach(() => vi.unstubAllGlobals());
 describe("shared quantity workflows", () => {
@@ -29,6 +30,24 @@ describe("shared quantity workflows", () => {
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
     );
     expect(token()).not.toBe(a);
+  });
+  it("surfaces field validation errors on fields named code while ignoring error-code strings", () => {
+    expect(
+      messages({
+        code: [
+          {
+            message: "Category with this Code already exists.",
+            code: "unique",
+          },
+        ],
+      }),
+    ).toEqual(["code: Category with this Code already exists."]);
+    expect(
+      messages({
+        detail: "Sign in to continue.",
+        code: "not_authenticated",
+      }),
+    ).toEqual(["Sign in to continue."]);
   });
   it("keeps clear approval errors from nested server validation", () => {
     expect(
@@ -125,8 +144,36 @@ describe("receive stock item type selection", () => {
     expect(resolveReceiveSelection("Keyboard", "2", existing, defaults)).toEqual(
       defaults,
     );
+    expect(
+      resolveReceiveSelection("Batteries", "2", existing, defaults, "consumable"),
+    ).toEqual({
+      ...defaults,
+      stock_type: "consumable",
+    });
     expect(resolveReceiveSelection("", "1", existing, defaults)).toEqual(
       defaults,
     );
+  });
+});
+
+describe("mobile web-scan barcode merging", () => {
+  it("merges incoming mobile scans into TYP x N format", () => {
+    const first = mergeScanIntoCodes("", "typ-000001");
+    expect(first).toEqual({
+      codes: "TYP-000001 x 1",
+      code: "TYP-000001",
+      itemTotal: 1,
+      grandTotal: 1,
+    });
+    const second = mergeScanIntoCodes(first.codes, "TYP-000001");
+    expect(second).toEqual({
+      codes: "TYP-000001 x 2",
+      code: "TYP-000001",
+      itemTotal: 2,
+      grandTotal: 2,
+    });
+    const third = mergeScanIntoCodes(second.codes, "TYP-000002");
+    expect(third.codes).toBe("TYP-000001 x 2\nTYP-000002 x 1");
+    expect(third.grandTotal).toBe(3);
   });
 });

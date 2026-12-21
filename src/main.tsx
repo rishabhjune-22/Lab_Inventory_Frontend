@@ -14,9 +14,9 @@ import {
   ApiError,
   setCsrf,
   token,
-  addScan,
   quantityValid,
   resolveReceiveSelection,
+  mergeScanIntoCodes,
 } from "./api";
 import type {
   User,
@@ -38,6 +38,8 @@ import type {
   CatalogRow,
   CatalogOverview,
   AuditLogPage,
+  WebScanSession,
+  WebScanEventsResponse,
 } from "./types";
 import "./styles.css";
 import originalIcons from "./theme/icons.html?raw";
@@ -322,6 +324,185 @@ function Badge({ item }: { item: Stock }) {
   );
 }
 
+function MobileScannerBridge({
+  mode,
+  department,
+  onScan,
+}: {
+  mode: "issue" | "return";
+  department?: string | number | boolean | string[];
+  onScan: (barcode: string, componentName: string) => void;
+}) {
+  const [session, setSession] = useState<WebScanSession | null>(null);
+  const [connected, setConnected] = useState(true);
+  const [deviceLabel, setDeviceLabel] = useState("");
+  const [lastScan, setLastScan] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const lastId = useRef(0);
+  const seenIds = useRef(new Set<number>());
+  const onScanRef = useRef(onScan);
+  onScanRef.current = onScan;
+
+  async function startSession(renew = false) {
+    setBusy(true);
+    setError("");
+    try {
+      const created = await api<WebScanSession>("web-scan/sessions/", "POST", {
+        mode,
+        department: typeof department === "string" || typeof department === "number" ? String(department) : "",
+        renew,
+      });
+      setSession(created);
+      setDeviceLabel(created.paired_device_label || "");
+      setConnected(true);
+      if (renew) {
+        lastId.current = 0;
+        seenIds.current.clear();
+        setLastScan("");
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function disconnect() {
+    if (!session) {
+      setConnected(false);
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await api(`web-scan/sessions/${session.id}/`, "DELETE", {});
+      setSession(null);
+      setConnected(false);
+      setDeviceLabel("");
+      lastId.current = 0;
+      seenIds.current.clear();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    void startSession(false);
+  }, [mode, department]);
+
+  useEffect(() => {
+    if (!session || !connected) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await api<WebScanEventsResponse>(
+          `web-scan/sessions/${session.id}/events/?after=${lastId.current}`,
+        );
+        if (cancelled) return;
+        setDeviceLabel(res.paired_device_label || "");
+        if (!res.active) {
+          setConnected(false);
+          setSession(null);
+          return;
+        }
+        if (res.last_id > lastId.current) lastId.current = res.last_id;
+        for (const ev of res.events) {
+          if (seenIds.current.has(ev.id)) continue;
+          seenIds.current.add(ev.id);
+          setLastScan(
+            `Received ${ev.barcode}${ev.component_name ? ` (${ev.component_name})` : ""} from ${ev.pushed_by || "mobile"}`,
+          );
+          onScanRef.current(ev.barcode, ev.component_name);
+        }
+      } catch {
+        // Transient network issues are retried on the next poll tick.
+      }
+    };
+    const timer = setInterval(() => {
+      void poll();
+    }, 1500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [session?.id, connected]);
+
+  if (!connected || !session) {
+    return (
+      <div className="mobile-bridge">
+        <div className="mobile-bridge-row">
+          <div className="mobile-bridge-info">
+            <h3>Mobile app scanner</h3>
+            <p>Connect the Android scanner app to send barcodes directly to this page.</p>
+          </div>
+          <button
+            type="button"
+            className="secondary small-action"
+            disabled={busy}
+            onClick={() => void startSession(true)}
+          >
+            Connect mobile scanner
+          </button>
+        </div>
+        {error && <small className="shortage">{error}</small>}
+      </div>
+    );
+  }
+
+  return (
+    <div className="mobile-bridge">
+      <div className="mobile-bridge-row">
+        <div className="mobile-bridge-info">
+          <h3>
+            Mobile scanner ready{" "}
+            <span className={`badge ${deviceLabel ? "available" : "incomplete"}`}>
+              {deviceLabel ? `Connected: ${deviceLabel}` : "Waiting for phone"}
+            </span>
+          </h3>
+          <p>
+            Open the app → <b>Scan for Web {mode === "issue" ? "Issue" : "Return"}</b>. Same account auto-links; or enter the pairing code or scan the QR code:
+          </p>
+          <span className="pairing-code-badge" data-testid="web-scan-pairing-code">
+            {session.pairing_code}
+          </span>
+          {lastScan && (
+            <p role="status">
+              <b>{lastScan}</b>
+            </p>
+          )}
+          <div className="mobile-bridge-actions">
+            <button
+              type="button"
+              className="secondary small-action"
+              disabled={busy}
+              onClick={() => void startSession(true)}
+            >
+              New code
+            </button>
+            <button
+              type="button"
+              className="secondary small-action"
+              disabled={busy}
+              onClick={() => void disconnect()}
+            >
+              Disconnect
+            </button>
+          </div>
+        </div>
+        <img
+          className="mobile-bridge-qr"
+          src={`/api/portal/v1/web-scan/sessions/${session.id}/qr.svg`}
+          alt="Web scanner pairing QR code"
+        />
+      </div>
+      {error && <small className="shortage">{error}</small>}
+    </div>
+  );
+}
+
 function DynamicForm({
   kind,
   pk,
@@ -413,6 +594,7 @@ function DynamicForm({
                 value,
                 existingComponents,
                 receiveDefaults.current,
+                itemTypes.find((t) => t.name === String(v.name ?? ""))?.stock_type,
               )
             : {}),
     }));
@@ -466,30 +648,29 @@ function DynamicForm({
       setBusy(false);
     }
   }
+  function applyBarcodeScan(raw: string, componentName = "") {
+    setValues((v) => {
+      try {
+        const merged = mergeScanIntoCodes(String(v.codes || ""), raw);
+        queueMicrotask(() =>
+          setScanStatus(
+            `${merged.code}${componentName ? ` (${componentName})` : ""}: ${merged.itemTotal} unit(s). ${merged.grandTotal} units in this issue.`,
+          ),
+        );
+        return { ...v, codes: merged.codes };
+      } catch (e) {
+        const msg = (e as Error).message;
+        queueMicrotask(() => setScanStatus(msg));
+        return v;
+      }
+    });
+  }
   function addToList() {
     try {
-      const totals = new Map<string, number>();
-      for (const line of String(values.codes || "").split(/\r?\n/)) {
-        if (!line.trim()) continue;
-        const m = line
-          .trim()
-          .toUpperCase()
-          .match(/^(TYP-\d{6,12})(?:\s*[X×*]\s*(\d+))?$/);
-        if (!m)
-          throw new Error(
-            "Correct the existing barcode list before adding a scan.",
-          );
-        totals.set(m[1], (totals.get(m[1]) || 0) + Number(m[2] || 1));
-      }
-      const code = scan.trim().toUpperCase();
-      addScan("", code);
-      totals.set(code, (totals.get(code) || 0) + 1);
-      change(
-        "codes",
-        Array.from(totals, ([id, n]) => `${id} x ${n}`).join("\n"),
-      );
+      const merged = mergeScanIntoCodes(String(values.codes || ""), scan);
+      change("codes", merged.codes);
       setScanStatus(
-        `${code}: ${totals.get(code)} unit(s). ${Array.from(totals.values()).reduce((a, b) => a + b, 0)} units in this issue.`,
+        `${merged.code}: ${merged.itemTotal} unit(s). ${merged.grandTotal} units in this issue.`,
       );
       setScan("");
       document.getElementById("scan")?.focus();
@@ -543,6 +724,11 @@ function DynamicForm({
                 quantities before confirming.
               </small>
               <p role="status">{scanStatus}</p>
+              <MobileScannerBridge
+                mode="issue"
+                department={values.department}
+                onScan={(barcode, name) => applyBarcodeScan(barcode, name)}
+              />
             </div>
           )}
           {resource.data.fields.map((f) => {
@@ -658,6 +844,7 @@ function DynamicForm({
                                     v.department,
                                     existingComponents,
                                     receiveDefaults.current,
+                                    itemTypes.find((t) => t.name === chosen)?.stock_type,
                                   )
                                 : receiveDefaults.current),
                             }));
@@ -1448,6 +1635,18 @@ function ReturnScreen() {
           />
           <button>Find open issues</button>
         </form>
+        <div className="return-bridge-wrap">
+          <MobileScannerBridge
+            mode="return"
+            onScan={(barcode) => {
+              setCode(barcode);
+              setFilter(
+                `code=${encodeURIComponent(barcode)}&roll=${encodeURIComponent(roll)}`,
+              );
+              setP(1);
+            }}
+          />
+        </div>
         <ErrorBox message={r.error} />
         {r.data ? (
           <>
@@ -2753,6 +2952,7 @@ function CatalogScreen({ academic = false }: { academic?: boolean }) {
                   <b>
                     <span className="mono">{t.barcode}</span> · {t.name}
                   </b>
+                  {t.stock_type_display && <small>{t.stock_type_display}</small>}
                 </div>
                 <div className="catalog-actions">
                   <Link to={`/catalog/item-type/${t.id}/`}>Edit</Link>
@@ -2894,8 +3094,8 @@ function CatalogEditor({ kind, id }: { kind: string; id?: string }) {
           : newDepartment
             ? "This department will appear in staff signup and department assignment, and in the inventory catalog."
             : kind === "item-type"
-              ? "Item types define shared names and TYP barcodes across departments. Renaming updates linked department stock records."
-              : "Catalog records organize stock and link recipients to their loans. Stock type and name stay fixed once a component is created."}
+              ? "Item types define shared names, returnable/consumable categories, and TYP barcodes across departments. Editing updates linked department stock records."
+              : "Catalog records organize stock and link recipients to their loans. Component names stay linked to their shared item type."}
       </p>
       <DynamicForm
         kind={kind}

@@ -34,6 +34,8 @@ export interface ItemTypeOption {
   id: number;
   name: string;
   barcode: string;
+  stock_type?: string;
+  stock_type_display?: string;
 }
 export interface ExistingComponentDefaults {
   item_type_id: number;
@@ -259,4 +261,31 @@ export interface CatalogOverview {
     course: string;
     active: boolean;
   }[];
+}
+export interface WebScanSession {
+  id: string;
+  pairing_code: string;
+  qr_payload: string;
+  mode: "issue" | "return";
+  department: number | null;
+  department_code: string;
+  paired_device_label: string;
+  paired_at: string | null;
+  expires_at: string;
+}
+export interface WebScanEvent {
+  id: number;
+  barcode: string;
+  component_name: string;
+  pushed_by: string;
+  created_at: string;
+}
+export interface WebScanEventsResponse {
+  active: boolean;
+  expired: boolean;
+  pairing_code: string;
+  paired_device_label: string;
+  paired_at: string | null;
+  events: WebScanEvent[];
+  last_id: number;
 }

@@ -11,7 +11,7 @@ export function messages(value: unknown): string[] {
     const obj = value as Record<string, unknown>;
     if ("message" in obj) return messages(obj.message);
     return Object.entries(obj)
-      .filter(([k]) => k !== "code")
+      .filter(([k, v]) => !(k === "code" && typeof v === "string"))
       .flatMap(([k, v]) =>
         messages(v).map((m) =>
           k === "detail" || k === "errors" || k === "__all__"
@@ -106,6 +106,7 @@ export function resolveReceiveSelection(
   department: Values[string] | undefined,
   existingComponents: ExistingComponentDefaults[],
   defaults: Values,
+  itemTypeStockType?: string,
 ): Values {
   const normalized = name.trim().toLowerCase();
   const dept = String(department ?? "");
@@ -126,8 +127,37 @@ export function resolveReceiveSelection(
   }
   return {
     category: defaults.category ?? "",
-    stock_type: defaults.stock_type ?? "reusable",
+    stock_type: itemTypeStockType || defaults.stock_type || "reusable",
     unit: defaults.unit ?? "pcs",
     location: defaults.location ?? "Lab store",
+  };
+}
+
+export function mergeScanIntoCodes(
+  existingCodes: string,
+  scan: string,
+): { codes: string; code: string; itemTotal: number; grandTotal: number } {
+  const totals = new Map<string, number>();
+  for (const line of existingCodes.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const m = line
+      .trim()
+      .toUpperCase()
+      .match(/^(TYP-\d{6,12})(?:\s*[X×*]\s*(\d+))?$/);
+    if (!m) {
+      throw new Error(
+        "Correct the existing barcode list before adding a scan.",
+      );
+    }
+    totals.set(m[1], (totals.get(m[1]) || 0) + Number(m[2] || 1));
+  }
+  const code = scan.trim().toUpperCase();
+  addScan("", code);
+  totals.set(code, (totals.get(code) || 0) + 1);
+  return {
+    codes: Array.from(totals, ([id, n]) => `${id} x ${n}`).join("\n"),
+    code,
+    itemTotal: totals.get(code) || 1,
+    grandTotal: Array.from(totals.values()).reduce((a, b) => a + b, 0),
   };
 }
