@@ -26,6 +26,12 @@ server {
         proxy_read_timeout 120s;
     }
 
+    location = /favicon.ico {
+        access_log off;
+        root /usr/share/nginx/html;
+        add_header Cache-Control "public, max-age=604800";
+    }
+
     location = /index.html {
         root /usr/share/nginx/html;
         add_header Cache-Control "no-cache" always;

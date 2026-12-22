@@ -124,3 +124,14 @@ button.small-action {
 .return-bridge-wrap {
   padding: 0 23px 14px;
 }
+.confirm-prompt {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.confirm-text {
+  color: #a05c4c;
+  font-weight: 600;
+  margin: 0;
+}

@@ -2547,7 +2547,7 @@ const kindLabels: Record<string, string> = {
   branch: "Branches",
   specialization: "Specializations",
 };
-function AcademicSections({ data }: { data: CatalogOverview }) {
+function AcademicSections({ data, onReload }: { data: CatalogOverview; onReload: () => void }) {
   return (
     <>
       {[
@@ -2617,11 +2617,19 @@ function AcademicSections({ data }: { data: CatalogOverview }) {
                       <td key={i}>{value}</td>
                     ))}
                     <td>
-                      <Link
-                        to={`/accounts/superadmin/education/${group.kind}/${row.id}/`}
-                      >
-                        Edit
-                      </Link>
+                      <div className="catalog-actions">
+                        <Link
+                          to={`/accounts/superadmin/education/${group.kind}/${row.id}/`}
+                        >
+                          Edit
+                        </Link>
+                        <SoftDeleteAction
+                          kind={group.kind as "course" | "branch" | "specialization"}
+                          id={row.id}
+                          label={String(row.cells[group.kind === "specialization" ? 1 : 0])}
+                          onDone={onReload}
+                        />
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -2644,11 +2652,13 @@ function SoftDeleteAction({
   kind,
   id,
   label,
+  notes = "",
   onDone,
 }: {
-  kind: "item-type" | "department";
+  kind: "item-type" | "department" | "course" | "branch" | "specialization" | "staff";
   id: number;
   label: string;
+  notes?: string;
   onDone: () => void;
 }) {
   const { notice } = useContext(Auth);
@@ -2656,20 +2666,27 @@ function SoftDeleteAction({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const actionKey = useRef(token());
+  const displayKind =
+    kind === "item-type"
+      ? "Item type"
+      : kind.charAt(0).toUpperCase() + kind.slice(1);
   async function remove() {
     setBusy(true);
     setError("");
     try {
-      await api(`catalog/${kind}/${id}/`, "DELETE", {
-        token: actionKey.current,
-      });
+      if (kind === "staff") {
+        await api(`staff/${id}/delete/`, "POST", {
+          token: actionKey.current,
+          notes,
+        });
+      } else {
+        await api(`catalog/${kind}/${id}/`, "DELETE", {
+          token: actionKey.current,
+        });
+      }
       actionKey.current = token();
       setConfirming(false);
-      notice(
-        kind === "department"
-          ? `Department "${label}" moved to deleted archive (soft delete).`
-          : `Item type "${label}" moved to deleted archive (soft delete).`,
-      );
+      notice(`${displayKind} "${label}" deleted.`);
       onDone();
     } catch (e) {
       setError((e as Error).message);
@@ -2680,14 +2697,15 @@ function SoftDeleteAction({
   return (
     <span className="inline-confirm">
       {confirming ? (
-        <>
+        <span className="confirm-prompt" role="alertdialog" aria-label={`Confirm delete ${label}`}>
+          <small className="confirm-text">Are you sure? This can&apos;t be undone.</small>
           <button
             type="button"
             className="danger small-action"
             disabled={busy}
             onClick={remove}
           >
-            {busy ? "Deleting…" : "Confirm delete"}
+            {busy ? "Deleting…" : "Yes, delete"}
           </button>
           <button
             type="button"
@@ -2700,7 +2718,7 @@ function SoftDeleteAction({
           >
             Cancel
           </button>
-        </>
+        </span>
       ) : (
         <button
           type="button"
@@ -3115,22 +3133,22 @@ function CatalogEditor({ kind, id }: { kind: string; id?: string }) {
           )
         }
       />
-      {id && (kind === "item-type" || kind === "department") && (
+      {id && ["item-type", "department", "course", "branch", "specialization"].includes(kind) && (
         <section className="panel form-panel">
           <div className="catalog-row">
             <div>
               <b>Delete this {kindLabel}</b>
               <small>
-                Soft-deletes the {kindLabel} from active dropdowns and lists while preserving historical audit and loan records.
+                Are you sure? This can&apos;t be undone. Removes this {kindLabel} from active lists and dropdowns (soft delete in database).
               </small>
             </div>
             <SoftDeleteAction
-              kind={kind as "item-type" | "department"}
+              kind={kind as "item-type" | "department" | "course" | "branch" | "specialization"}
               id={Number(id)}
               label={`${kindLabel} #${id}`}
               onDone={() =>
                 href(
-                  kind === "department" ? "/accounts/superadmin/" : "/catalog/",
+                  kind === "item-type" ? "/catalog/" : "/accounts/superadmin/",
                 )
               }
             />
@@ -3179,7 +3197,6 @@ function AdminScreen() {
   return (
     <>
       <Heading
-        direct
         title="Superadmin panel"
         eyebrow="IIT BHILAI / ACCESS MANAGEMENT"
         description="Review staff account requests and manage departments."
@@ -3385,6 +3402,13 @@ function AdminScreen() {
                                         : "Activate account"}
                                     </button>
                                   )}
+                                  <SoftDeleteAction
+                                    kind="staff"
+                                    id={a.id}
+                                    label={a.name}
+                                    notes={notes[a.id] || ""}
+                                    onDone={r.reload}
+                                  />
                                 </div>
                               </form>
                               {a.status === "approved" && a.active && (
@@ -3513,7 +3537,7 @@ function AdminScreen() {
               </details>
             )}
           </section>
-          <AcademicSections data={overview.data} />
+          <AcademicSections data={overview.data} onReload={overview.reload} />
         </>
       )}
       {!!r.data?.unassigned.length && (
