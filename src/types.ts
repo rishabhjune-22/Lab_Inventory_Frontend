@@ -9,6 +9,7 @@ export interface User {
   username: string;
   department_code: string;
   roll: string;
+  can_reports?: boolean;
 }
 export interface Session {
   user: User | null;
@@ -157,6 +158,7 @@ export interface Requisition {
     name: string;
     roll: string;
     email: string;
+    contact_number?: string;
     course: string;
     branch: string;
     specialization: string;
@@ -180,6 +182,7 @@ export interface Staff {
   status: string;
   active: boolean;
   superuser: boolean;
+  has_reports?: boolean;
   department_title: string;
   reviewed_by: string;
   review_notes: string;
@@ -288,4 +291,95 @@ export interface WebScanEventsResponse {
   paired_at: string | null;
   events: WebScanEvent[];
   last_id: number;
+}
+
+export interface RequesterRow {
+  id: number;
+  user_id: number;
+  name: string;
+  roll_number: string;
+  email: string;
+  contact_number: string;
+  course: string;
+  course_id: number | null;
+  branch: string;
+  branch_id: number | null;
+  specialization: string;
+  specialization_id: number | null;
+  active: boolean;
+  created_at: string;
+}
+export interface RequesterPage extends Page<RequesterRow> {
+  counts: { all: number; active: number; inactive: number };
+}
+
+export interface IssueRequesterOption {
+  id: number;
+  roll_number: string;
+  name: string;
+  course: string;
+  branch: string;
+  specialization: string;
+  email: string;
+  contact_number: string;
+  active: boolean;
+  label: string;
+}
+export interface RequesterDetail extends RequesterRow {
+  can_edit: boolean;
+  borrowings: Borrowing[];
+}
+export interface ReportRow {
+  key: string;
+  borrowing_id: number | null;
+  issued_at: string;
+  component_id: number;
+  component_name: string;
+  barcode: string;
+  category: string;
+  department: string;
+  department_code: string;
+  stock_type: "reusable" | "consumable";
+  stock_type_label: string;
+  unit: string;
+  roll: string;
+  requester_id: number | null;
+  name: string;
+  email: string;
+  contact_number: string;
+  course: string;
+  branch: string;
+  specialization: string;
+  quantity: number;
+  returned: number;
+  damaged: number;
+  missing: number;
+  outstanding: number;
+  due_date: string;
+  status: "open" | "due_soon" | "overdue" | "closed" | "consumed";
+  status_label: string;
+  issued_by: string;
+  remarks: string;
+}
+export interface ReportsResponse extends Page<ReportRow> {
+  summary: {
+    total_records: number;
+    open_count: number;
+    overdue_count: number;
+    due_soon_count: number;
+    closed_count: number;
+    consumed_count: number;
+    total_issued: number;
+    total_returned: number;
+    total_outstanding: number;
+    total_damaged: number;
+    total_missing: number;
+  };
+  meta: {
+    can_choose_department: boolean;
+    selected_department: string;
+    departments: { id: number; code: string; name: string }[];
+    categories: { id: number; name: string; code: string }[];
+    courses: string[];
+  };
 }

@@ -38,6 +38,10 @@ import type {
   CatalogRow,
   CatalogOverview,
   AuditLogPage,
+  RequesterPage,
+  IssueRequesterOption,
+  RequesterDetail,
+  ReportsResponse,
   WebScanSession,
   WebScanEventsResponse,
 } from "./types";
@@ -529,10 +533,12 @@ function DynamicForm({
     fields: Field[];
     item_types?: ItemTypeOption[];
     existing_components?: ExistingComponentDefaults[];
+    requesters?: IssueRequesterOption[];
   }>(`schemas/${kind}/${pk ? pk + "/" : ""}`);
   const options = useResource<Options>("options/");
   const [values, setValues] = useState<Values>({}),
     [customItemName, setCustomItemName] = useState(false),
+    [manualRoll, setManualRoll] = useState(false),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [scan, setScan] = useState(""),
@@ -540,9 +546,12 @@ function DynamicForm({
   const key = useRef(token()),
     uncertain = useRef<Values | null>(null),
     receiveDefaults = useRef<Values>({});
+  const isRequesterForm = ["requester-signup", "requester-create", "requester-edit"].includes(kind);
   const itemTypes = kind === "receive" ? (resource.data?.item_types ?? []) : [];
   const existingComponents =
     kind === "receive" ? (resource.data?.existing_components ?? []) : [];
+  const issueRequesters =
+    kind === "issue" ? (resource.data?.requesters ?? []) : [];
   useEffect(() => {
     if (resource.data) {
       const v: Values = {};
@@ -571,6 +580,15 @@ function DynamicForm({
         );
       } else {
         setCustomItemName(false);
+      }
+      if (kind === "issue") {
+        const reqs = resource.data.requesters ?? [];
+        const initRoll = String(merged.roll ?? "");
+        setManualRoll(
+          Boolean(initRoll && reqs.length > 0 && !reqs.some((r) => r.roll_number.toLowerCase() === initRoll.toLowerCase())),
+        );
+      } else {
+        setManualRoll(false);
       }
       setValues(merged);
       key.current = token();
@@ -615,6 +633,7 @@ function DynamicForm({
             "course",
             "branch",
             "specialization",
+            "requester-edit",
           ].includes(kind)
           ? "PATCH"
           : "POST",
@@ -631,6 +650,8 @@ function DynamicForm({
           "Return recorded. Usable units are available immediately; shortages remain in history.",
         "requester-signup":
           "Your requester account is ready. You can request available items immediately.",
+        "requester-create": "Requester account created.",
+        "requester-edit": "Requester details updated.",
         assignment:
           "Staff department assigned. Inventory access now follows this department.",
       };
@@ -683,7 +704,7 @@ function DynamicForm({
   const unavailable =
     !!options.data &&
     ((kind === "staff-signup" && !options.data.departments.length) ||
-      (kind === "requester-signup" &&
+      (isRequesterForm &&
         (!options.data.courses.length || !options.data.branches.length)));
   return (
     <section className={className}>
@@ -733,7 +754,7 @@ function DynamicForm({
           )}
           {resource.data.fields.map((f) => {
             let choices = f.choices;
-            if (kind === "requester-signup" && options.data) {
+            if (isRequesterForm && options.data) {
               if (f.name === "branch")
                 choices = [
                   [
@@ -789,7 +810,7 @@ function DynamicForm({
               required: f.required,
               disabled:
                 f.disabled ||
-                (kind === "requester-signup" &&
+                (isRequesterForm &&
                   ((f.name === "branch" &&
                     (!values.course || choices.length === 1)) ||
                     (f.name === "specialization" &&
@@ -875,6 +896,93 @@ function DynamicForm({
                         />
                       )}
                     </>
+                  ) : kind === "issue" &&
+                    f.name === "roll" &&
+                    issueRequesters.length > 0 ? (
+                    (() => {
+                      const selectedReq = issueRequesters.find(
+                        (req) =>
+                          req.roll_number.toLowerCase() ===
+                          String(value).trim().toLowerCase(),
+                      );
+                      return (
+                        <>
+                          <select
+                            id={id}
+                            name={manualRoll ? "roll_choice" : f.name}
+                            required={!manualRoll && f.required}
+                            disabled={props.disabled}
+                            value={manualRoll ? "__manual__" : String(value)}
+                            onChange={(e) => {
+                              const chosen = e.target.value;
+                              if (chosen === "__manual__") {
+                                setManualRoll(true);
+                                change(f.name, "");
+                              } else {
+                                setManualRoll(false);
+                                change(f.name, chosen);
+                              }
+                            }}
+                          >
+                            <option value="">
+                              Select requester (ID-Name-Course)
+                            </option>
+                            {issueRequesters.map((req) => (
+                              <option key={req.id} value={req.roll_number}>
+                                {req.label}
+                              </option>
+                            ))}
+                            <option value="__manual__">
+                              + Enter student roll / employee ID manually...
+                            </option>
+                          </select>
+                          {manualRoll && (
+                            <input
+                              className="receive-custom-name"
+                              name={f.name}
+                              type="text"
+                              aria-label="Student roll / employee ID"
+                              placeholder="Enter student roll / employee ID"
+                              maxLength={props.maxLength ?? undefined}
+                              required={f.required}
+                              disabled={props.disabled}
+                              autoFocus
+                              value={String(value)}
+                              onChange={(e) => change(f.name, e.target.value)}
+                            />
+                          )}
+                          {!manualRoll && selectedReq && (
+                            <div className="requester-summary-card">
+                              <div>
+                                <b>
+                                  {selectedReq.roll_number} — {selectedReq.name}
+                                </b>
+                                <span className="meta-line">
+                                  {selectedReq.course} · {selectedReq.branch}
+                                  {selectedReq.specialization
+                                    ? ` / ${selectedReq.specialization}`
+                                    : ""}
+                                </span>
+                                <span className="meta-line">
+                                  {selectedReq.email}
+                                  {selectedReq.contact_number
+                                    ? ` · ${selectedReq.contact_number}`
+                                    : ""}
+                                </span>
+                              </div>
+                              <div className="card-links">
+                                <Link
+                                  className="button secondary small-action"
+                                  to={`/requesters/${selectedReq.id}/`}
+                                >
+                                  View requester profile →
+                                </Link>
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()
                   ) : f.type === "select" || f.type === "multiselect" ? (
                     <select
                       {...props}
@@ -956,7 +1064,7 @@ function DynamicForm({
           disabled={
             busy ||
             unavailable ||
-            (kind === "requester-signup" && (!values.course || !values.branch))
+            (isRequesterForm && (!values.course || !values.branch))
           }
         >
           {busy
@@ -2348,6 +2456,9 @@ function RequestCard({
                     ? ` / ${r.requester.specialization}`
                     : ""}{" "}
                   · {r.requester.email}
+                  {r.requester.contact_number
+                    ? ` · ${r.requester.contact_number}`
+                    : ""}
                 </small>
               </p>
               <small>Requested {date(r.created_at)} IST</small>
@@ -2655,7 +2766,7 @@ function SoftDeleteAction({
   notes = "",
   onDone,
 }: {
-  kind: "item-type" | "department" | "course" | "branch" | "specialization" | "staff";
+  kind: "item-type" | "department" | "course" | "branch" | "specialization" | "staff" | "requester";
   id: number;
   label: string;
   notes?: string;
@@ -2676,6 +2787,11 @@ function SoftDeleteAction({
     try {
       if (kind === "staff") {
         await api(`staff/${id}/delete/`, "POST", {
+          token: actionKey.current,
+          notes,
+        });
+      } else if (kind === "requester") {
+        await api(`requesters/${id}/delete/`, "POST", {
           token: actionKey.current,
           notes,
         });
@@ -3174,6 +3290,29 @@ function AdminScreen() {
     keys = useRef<Record<string, string>>({});
   const { notice } = useContext(Auth);
   const overview = useResource<CatalogOverview>("catalog-overview/");
+  async function toggleReports(id: number, enabled: boolean) {
+    const k = `${id}-reports-${enabled}`;
+    keys.current[k] ??= token();
+    setBusy(true);
+    setError("");
+    try {
+      await api(`staff/${id}/reports/`, "POST", {
+        token: keys.current[k],
+        enabled,
+      });
+      delete keys.current[k];
+      notice(
+        enabled
+          ? "Reports/Analytics group assigned."
+          : "Reports/Analytics group removed.",
+      );
+      r.reload();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   async function act(id: number, action: string, decision?: string) {
     const k = `${id}-${action}-${decision}`;
     keys.current[k] ??= token();
@@ -3199,8 +3338,14 @@ function AdminScreen() {
       <Heading
         title="Superadmin panel"
         eyebrow="IIT BHILAI / ACCESS MANAGEMENT"
-        description="Review staff account requests and manage departments."
+        description="Review staff account requests, manage requesters, and configure departments."
       >
+        <Link className="button secondary" to="/reports/">
+          Reports
+        </Link>
+        <Link className="button secondary" to="/accounts/superadmin/requesters/">
+          Requesters
+        </Link>
         <Link className="button secondary" to="/accounts/superadmin/audit-logs/">
           Audit logs
         </Link>
@@ -3402,6 +3547,20 @@ function AdminScreen() {
                                         : "Activate account"}
                                     </button>
                                   )}
+                                  {a.status === "approved" && !a.superuser && (
+                                    <button
+                                      type="button"
+                                      className="secondary small-action"
+                                      disabled={busy}
+                                      onClick={() =>
+                                        toggleReports(a.id, !a.has_reports)
+                                      }
+                                    >
+                                      {a.has_reports
+                                        ? "Revoke Reports"
+                                        : "Grant Reports"}
+                                    </button>
+                                  )}
                                   <SoftDeleteAction
                                     kind="staff"
                                     id={a.id}
@@ -3412,12 +3571,19 @@ function AdminScreen() {
                                 </div>
                               </form>
                               {a.status === "approved" && a.active && (
-                                <Link
-                                  className="staff-department-link"
-                                  to={`/accounts/superadmin/staff/${a.user_id}/department/`}
-                                >
-                                  Change department
-                                </Link>
+                                <div className="catalog-actions" style={{ marginTop: 4 }}>
+                                  <Link
+                                    className="staff-department-link"
+                                    to={`/accounts/superadmin/staff/${a.user_id}/department/`}
+                                  >
+                                    Change department
+                                  </Link>
+                                  {a.has_reports && (
+                                    <span className="badge info">
+                                      Reports/Analytics
+                                    </span>
+                                  )}
+                                </div>
                               )}
                             </>
                           )}
@@ -3538,6 +3704,51 @@ function AdminScreen() {
             )}
           </section>
           <AcademicSections data={overview.data} onReload={overview.reload} />
+          <section className="panel spares">
+            <div className="heading">
+              <div>
+                <h2>Categories (item categories)</h2>
+                <p className="muted">
+                  Manage inventory item categories used across stock receiving
+                  and reports filtering.
+                </p>
+              </div>
+              <Link className="button secondary" to="/catalog/category/new/">
+                + Add category
+              </Link>
+            </div>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Code</th>
+                    <th>Name</th>
+                    <th>Description</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {overview.data.categories.map((c) => (
+                    <tr key={c.id}>
+                      <td>{c.code}</td>
+                      <td>{c.name}</td>
+                      <td>{c.description || "—"}</td>
+                      <td>
+                        <Link to={`/catalog/category/${c.id}/`}>Edit</Link>
+                      </td>
+                    </tr>
+                  ))}
+                  {!overview.data.categories.length && (
+                    <tr>
+                      <td colSpan={4} className="empty">
+                        No categories configured yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
         </>
       )}
       {!!r.data?.unassigned.length && (
@@ -3584,6 +3795,642 @@ function AdminScreen() {
           </div>
         </section>
       )}
+    </>
+  );
+}
+
+
+function RequestersScreen() {
+  const [status, setStatus] = useState("all"),
+    [q, setQ] = useState(""),
+    [p, setP] = useState(1),
+    [error, setError] = useState(""),
+    [busy, setBusy] = useState(false);
+  const r = useResource<RequesterPage>(
+    `requesters/?status=${status}&q=${encodeURIComponent(q)}&page=${p}`,
+  );
+  const keys = useRef<Record<string, string>>({});
+  const { notice } = useContext(Auth);
+
+  async function toggleActive(id: number, active: boolean) {
+    const action = active ? "activate" : "deactivate";
+    const k = `${id}-${action}`;
+    keys.current[k] ??= token();
+    setBusy(true);
+    setError("");
+    try {
+      await api(`requesters/${id}/${action}/`, "POST", {
+        token: keys.current[k],
+      });
+      delete keys.current[k];
+      notice(
+        active
+          ? "Requester account activated."
+          : "Requester account deactivated.",
+      );
+      r.reload();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <Heading
+        title="Requester accounts"
+        eyebrow="SUPERADMIN / REQUESTERS"
+        description="Create, edit, deactivate, or delete student and requester accounts."
+      >
+        <Link className="button secondary" to="/accounts/superadmin/">
+          Back to Superadmin
+        </Link>
+        <Link className="button" to="/accounts/superadmin/requesters/new/">
+          + Create requester
+        </Link>
+      </Heading>
+      <div className="stats">
+        {[
+          ["all", "Total requesters", "Active & deactivated accounts"],
+          ["active", "Active", "Can sign in and submit requests"],
+          ["inactive", "Deactivated", "Access paused"],
+        ].map(([k, label, help]) => (
+          <article key={k}>
+            <span>{label}</span>
+            <strong>{r.data?.counts[k as "all" | "active" | "inactive"] || 0}</strong>
+            <small>{help}</small>
+          </article>
+        ))}
+      </div>
+      <section className="panel">
+        <Search
+          value={q}
+          onChange={(v) => {
+            setQ(v);
+            setP(1);
+          }}
+          label="Search requesters"
+          placeholder="Search name, roll number, email, contact, or branch"
+        >
+          <select
+            aria-label="Requester status"
+            value={status}
+            onChange={(e) => {
+              setStatus(e.target.value);
+              setP(1);
+            }}
+          >
+            <option value="all">All requesters</option>
+            <option value="active">Active</option>
+            <option value="inactive">Deactivated</option>
+          </select>
+        </Search>
+        <ErrorBox message={error || r.error} />
+        {r.data ? (
+          <>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Name / email</th>
+                    <th>Roll number</th>
+                    <th>Contact no.</th>
+                    <th>Course / branch</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {r.data.results.map((req) => (
+                    <tr key={req.id}>
+                      <td>
+                        <b>{req.name}</b>
+                        <small>{req.email}</small>
+                      </td>
+                      <td>{req.roll_number}</td>
+                      <td>{req.contact_number || "—"}</td>
+                      <td>
+                        {req.course} · {req.branch}
+                        {req.specialization ? ` / ${req.specialization}` : ""}
+                      </td>
+                      <td>
+                        <span
+                          className={`badge ${req.active ? "ok" : "bad"}`}
+                        >
+                          {req.active ? "Active" : "Deactivated"}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="catalog-actions">
+                          <Link
+                            className="button secondary small-action"
+                            to={`/accounts/superadmin/requesters/${req.id}/`}
+                          >
+                            Edit
+                          </Link>
+                          <button
+                            type="button"
+                            className="secondary small-action"
+                            disabled={busy}
+                            onClick={() => toggleActive(req.id, !req.active)}
+                          >
+                            {req.active ? "Deactivate" : "Activate"}
+                          </button>
+                          <SoftDeleteAction
+                            kind="requester"
+                            id={req.id}
+                            label={`${req.name} (${req.roll_number})`}
+                            onDone={r.reload}
+                          />
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {!r.data.results.length && (
+                    <tr>
+                      <td colSpan={6} className="empty">
+                        No requester accounts match this filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <Pager data={r.data} onPage={setP} />
+          </>
+        ) : (
+          <Loading />
+        )}
+      </section>
+    </>
+  );
+}
+
+function RequesterEditorScreen({ id }: { id?: string }) {
+  return (
+    <>
+      <Heading
+        title={id ? "Edit requester" : "Create requester"}
+        eyebrow="SUPERADMIN / REQUESTERS"
+        description={
+          id
+            ? "Update requester profile details. Changes sync to linked login and recipient records."
+            : "Create a new requester account. An account-created email is queued if SMTP credentials are configured."
+        }
+      >
+        <Link className="button secondary" to="/accounts/superadmin/requesters/">
+          Back to requesters
+        </Link>
+      </Heading>
+      <DynamicForm
+        kind={id ? "requester-edit" : "requester-create"}
+        pk={id}
+        endpoint={id ? `requesters/${id}/` : "requesters/"}
+        submit={id ? "Save changes" : "Create requester"}
+        cancelTo="/accounts/superadmin/requesters/"
+        onSuccess={() => href("/accounts/superadmin/requesters/")}
+      />
+    </>
+  );
+}
+
+
+function RequesterDetailScreen({ id }: { id: string }) {
+  const r = useResource<RequesterDetail>(`requester-lookup/${id}/`);
+  return (
+    <>
+      <Heading
+        title={r.data ? `${r.data.name}` : "Requester profile"}
+        eyebrow="REQUESTER / PROFILE"
+        description={
+          r.data ? `${r.data.roll_number} · ${r.data.course}` : undefined
+        }
+      >
+        {r.data?.can_edit && (
+          <Link
+            className="button"
+            to={`/accounts/superadmin/requesters/${id}/`}
+          >
+            Edit requester
+          </Link>
+        )}
+        <Link className="button secondary" to="/issue/">
+          Issue items
+        </Link>
+      </Heading>
+      <ErrorBox message={r.error} />
+      {!r.data && !r.error && <Loading />}
+      {r.data && (
+        <>
+          <section className="panel spares">
+            <div className="profile-grid">
+              <div>
+                <span>Full name</span>
+                <strong>{r.data.name}</strong>
+              </div>
+              <div>
+                <span>Roll / Employee ID</span>
+                <strong>{r.data.roll_number}</strong>
+              </div>
+              <div>
+                <span>Course / Category</span>
+                <strong>{r.data.course}</strong>
+              </div>
+              <div>
+                <span>Branch / Discipline</span>
+                <strong>{r.data.branch}</strong>
+              </div>
+              <div>
+                <span>Specialization</span>
+                <strong>{r.data.specialization || "—"}</strong>
+              </div>
+              <div>
+                <span>Email</span>
+                <strong>{r.data.email}</strong>
+              </div>
+              <div>
+                <span>Contact no.</span>
+                <strong>{r.data.contact_number || "—"}</strong>
+              </div>
+              <div>
+                <span>Account status</span>
+                <strong>
+                  <span className={`badge ${r.data.active ? "ok" : "bad"}`}>
+                    {r.data.active ? "Active" : "Deactivated"}
+                  </span>
+                </strong>
+              </div>
+            </div>
+          </section>
+          <section className="panel spares">
+            <h2>Recent borrowings</h2>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Component</th>
+                    <th>Department</th>
+                    <th>Qty</th>
+                    <th>Outstanding</th>
+                    <th>Issued at</th>
+                    <th>Due date</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {r.data.borrowings.map((b) => (
+                    <tr key={b.id}>
+                      <td>
+                        <Link to={`/stock/${b.component}/`}>
+                          {b.item}
+                        </Link>
+                        <small>{b.barcode}</small>
+                      </td>
+                      <td>{b.department_code || b.department}</td>
+                      <td>
+                        {b.quantity} {b.unit}
+                      </td>
+                      <td>{b.outstanding}</td>
+                      <td>{date(b.issued_at)}</td>
+                      <td>{b.due_date || "—"}</td>
+                      <td>
+                        <span
+                          className={`badge ${b.closed_at ? "ok" : "warn"}`}
+                        >
+                          {b.closed_at ? "Closed" : "Open"}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                  {!r.data.borrowings.length && (
+                    <tr>
+                      <td colSpan={7} className="empty">
+                        No borrowing records for this requester in your department.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
+      )}
+    </>
+  );
+}
+
+function ReportsScreen() {
+  const [department, setDepartment] = useState(""),
+    [status, setStatus] = useState("all"),
+    [stockType, setStockType] = useState("all"),
+    [category, setCategory] = useState(""),
+    [course, setCourse] = useState(""),
+    [dateFrom, setDateFrom] = useState(""),
+    [dateTo, setDateTo] = useState(""),
+    [q, setQ] = useState(""),
+    [p, setP] = useState(1);
+
+  const queryParams = new URLSearchParams();
+  if (department) queryParams.set("department", department);
+  if (status && status !== "all") queryParams.set("status", status);
+  if (stockType && stockType !== "all") queryParams.set("stock_type", stockType);
+  if (category) queryParams.set("category", category);
+  if (course) queryParams.set("course", course);
+  if (dateFrom) queryParams.set("date_from", dateFrom);
+  if (dateTo) queryParams.set("date_to", dateTo);
+  if (q.trim()) queryParams.set("q", q.trim());
+
+  const listQuery = new URLSearchParams(queryParams);
+  listQuery.set("page", String(p));
+  const r = useResource<ReportsResponse>(`reports/?${listQuery.toString()}`);
+
+  const exportUrl = (fmt: "csv" | "xlsx") => {
+    const ep = new URLSearchParams(queryParams);
+    ep.set("export_format", fmt);
+    return `/api/portal/v1/reports/export/?${ep.toString()}`;
+  };
+
+  const statusBadgeClass = (s: string) => {
+    if (s === "overdue") return "bad";
+    if (s === "due_soon") return "warn";
+    if (s === "open") return "info";
+    if (s === "closed") return "ok";
+    return "muted";
+  };
+
+  return (
+    <>
+      <Heading
+        title="Reports & analytics"
+        eyebrow="LAB TRACKING / COMPONENT ISSUANCES"
+        description="Track every issued component, recipient, expected return date, and status. Export filtered results to Excel or CSV."
+      >
+        <a
+          className="button secondary"
+          href={exportUrl("csv")}
+          download
+        >
+          Export CSV
+        </a>
+        <a
+          className="button"
+          href={exportUrl("xlsx")}
+          download
+        >
+          Export Excel (.xlsx)
+        </a>
+      </Heading>
+      {r.data && (
+        <div className="stats">
+          <article>
+            <span>Total records</span>
+            <strong>{r.data.summary.total_records}</strong>
+            <small>
+              {r.data.summary.total_issued} total units issued
+            </small>
+          </article>
+          <article>
+            <span>Open borrowings</span>
+            <strong>{r.data.summary.open_count}</strong>
+            <small>
+              {r.data.summary.total_outstanding} units outstanding
+            </small>
+          </article>
+          <article>
+            <span>Due soon / overdue</span>
+            <strong>
+              {r.data.summary.due_soon_count + r.data.summary.overdue_count}
+            </strong>
+            <small>
+              {r.data.summary.overdue_count} overdue ·{" "}
+              {r.data.summary.due_soon_count} due in ≤5 days
+            </small>
+          </article>
+          <article>
+            <span>Returned / exceptions</span>
+            <strong>{r.data.summary.total_returned}</strong>
+            <small>
+              {r.data.summary.total_damaged} damaged ·{" "}
+              {r.data.summary.total_missing} missing
+            </small>
+          </article>
+        </div>
+      )}
+      <section className="panel">
+        <div className="reports-filters">
+          {r.data?.meta.can_choose_department && (
+            <label>
+              Department
+              <select
+                value={department}
+                onChange={(e) => {
+                  setDepartment(e.target.value);
+                  setP(1);
+                }}
+              >
+                <option value="">All departments</option>
+                {r.data.meta.departments.map((d) => (
+                  <option key={d.id} value={String(d.id)}>
+                    {d.code} — {d.name}
+                  </option>
+                ))}
+                <option value="unassigned">Unassigned</option>
+              </select>
+            </label>
+          )}
+          <label>
+            Status
+            <select
+              value={status}
+              onChange={(e) => {
+                setStatus(e.target.value);
+                setP(1);
+              }}
+            >
+              <option value="all">All statuses</option>
+              <option value="open">Issued / Open</option>
+              <option value="due_soon">Due soon (≤5 days)</option>
+              <option value="overdue">Overdue</option>
+              <option value="closed">Returned / Closed</option>
+              <option value="consumed">Consumed</option>
+            </select>
+          </label>
+          <label>
+            Stock type
+            <select
+              value={stockType}
+              onChange={(e) => {
+                setStockType(e.target.value);
+                setP(1);
+              }}
+            >
+              <option value="all">All types</option>
+              <option value="reusable">Returnable</option>
+              <option value="consumable">Consumable</option>
+            </select>
+          </label>
+          <label>
+            Category
+            <select
+              value={category}
+              onChange={(e) => {
+                setCategory(e.target.value);
+                setP(1);
+              }}
+            >
+              <option value="">All categories</option>
+              {r.data?.meta.categories.map((c) => (
+                <option key={c.id} value={String(c.id)}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Course / Category
+            <select
+              value={course}
+              onChange={(e) => {
+                setCourse(e.target.value);
+                setP(1);
+              }}
+            >
+              <option value="">All courses</option>
+              {r.data?.meta.courses.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Issued from
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => {
+                setDateFrom(e.target.value);
+                setP(1);
+              }}
+            />
+          </label>
+          <label>
+            Issued to
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => {
+                setDateTo(e.target.value);
+                setP(1);
+              }}
+            />
+          </label>
+          <label className="reports-filter-search">
+            Search
+            <input
+              type="text"
+              placeholder="Component, barcode, roll/ID, name, email..."
+              value={q}
+              onChange={(e) => {
+                setQ(e.target.value);
+                setP(1);
+              }}
+            />
+          </label>
+        </div>
+        <ErrorBox message={r.error} />
+        {r.data ? (
+          <>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Issued at</th>
+                    <th>Component</th>
+                    <th>Dept / Category</th>
+                    <th>Type</th>
+                    <th>Issued to</th>
+                    <th>Qty</th>
+                    <th>Ret / Dmg / Miss</th>
+                    <th>Outstanding</th>
+                    <th>Expected return</th>
+                    <th>Status</th>
+                    <th>Issued by</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {r.data.results.map((row) => (
+                    <tr key={row.key}>
+                      <td>{date(row.issued_at)}</td>
+                      <td>
+                        <Link to={`/stock/${row.component_id}/`}>
+                          <b>{row.component_name}</b>
+                        </Link>
+                        <small>{row.barcode}</small>
+                      </td>
+                      <td>
+                        {row.department_code}
+                        <small>{row.category || "—"}</small>
+                      </td>
+                      <td>{row.stock_type_label}</td>
+                      <td>
+                        {row.requester_id ? (
+                          <Link to={`/requesters/${row.requester_id}/`}>
+                            <b>
+                              {row.roll} — {row.name}
+                            </b>
+                          </Link>
+                        ) : (
+                          <b>
+                            {row.roll}
+                            {row.name && row.name !== row.roll
+                              ? ` — ${row.name}`
+                              : ""}
+                          </b>
+                        )}
+                        <small>
+                          {[row.course, row.branch, row.contact_number]
+                            .filter(Boolean)
+                            .join(" · ") || row.email || "—"}
+                        </small>
+                      </td>
+                      <td>
+                        {row.quantity} {row.unit}
+                      </td>
+                      <td>
+                        {row.stock_type === "reusable"
+                          ? `${row.returned} / ${row.damaged} / ${row.missing}`
+                          : "—"}
+                      </td>
+                      <td>
+                        {row.stock_type === "reusable" ? row.outstanding : "—"}
+                      </td>
+                      <td>{row.due_date || "—"}</td>
+                      <td>
+                        <span className={`badge ${statusBadgeClass(row.status)}`}>
+                          {row.status_label}
+                        </span>
+                      </td>
+                      <td>{row.issued_by}</td>
+                    </tr>
+                  ))}
+                  {!r.data.results.length && (
+                    <tr>
+                      <td colSpan={11} className="empty">
+                        No component issuance records match the selected filters.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <Pager data={r.data} onPage={setP} />
+          </>
+        ) : (
+          <Loading />
+        )}
+      </section>
     </>
   );
 }
@@ -3841,6 +4688,25 @@ function AssignmentScreen({ id }: { id: string }) {
 }
 function Screen({ path, user }: { path: string; user: User }) {
   if (path === "/accounts/login/") return <AuthScreen kind="login" />;
+  if (path === "/accounts/superadmin/requesters/")
+    return user.role === "superadmin" ? (
+      <RequestersScreen />
+    ) : (
+      <ErrorBox message="Superadmin access required." />
+    );
+  if (path === "/accounts/superadmin/requesters/new/")
+    return user.role === "superadmin" ? (
+      <RequesterEditorScreen />
+    ) : (
+      <ErrorBox message="Superadmin access required." />
+    );
+  const reqEdit = path.match(/^\/accounts\/superadmin\/requesters\/(\d+)\/$/);
+  if (reqEdit)
+    return user.role === "superadmin" ? (
+      <RequesterEditorScreen id={reqEdit[1]} />
+    ) : (
+      <ErrorBox message="Superadmin access required." />
+    );
   if (path === "/accounts/superadmin/audit-logs/")
     return user.role === "superadmin" ? (
       <AuditLogsScreen />
@@ -3885,6 +4751,19 @@ function Screen({ path, user }: { path: string; user: User }) {
   if (path === "/maintenance/") return <StockForm kind="repair" />;
   if (path === "/return/") return <ReturnScreen />;
   if (path === "/history/") return <HistoryScreen />;
+  if (path === "/reports/")
+    return user.role === "superadmin" || user.can_reports ? (
+      <ReportsScreen />
+    ) : (
+      <ErrorBox message="Reports/Analytics access required. Ask a superadmin to assign the Reports/Analytics group." />
+    );
+  const reqProfile = path.match(/^\/requesters\/(\d+)\/$/);
+  if (reqProfile)
+    return user.role !== "requester" ? (
+      <RequesterDetailScreen id={reqProfile[1]} />
+    ) : (
+      <ErrorBox message="Staff access required." />
+    );
   if (path === "/labels/") return <LabelsScreen />;
   const detail = path.match(/^\/stock\/(\d+)\/$/);
   if (detail) return <DetailScreen id={detail[1]} />;
@@ -3919,6 +4798,8 @@ function pageTitle(path: string) {
   if (path === "/return/") return "Accept return";
   if (path === "/maintenance/") return "Release repaired stock";
   if (path === "/history/") return "Transaction history";
+  if (path === "/reports/") return "Reports & analytics";
+  if (path.startsWith("/requesters/")) return "Requester profile";
   if (path === "/labels/") return "Print labels";
   if (path === "/catalog/") return "Catalog & recipients";
   if (path.startsWith("/catalog/"))
@@ -3929,6 +4810,8 @@ function pageTitle(path: string) {
   if (path.includes("/education/")) return "Academic options";
   if (path.includes("/assignment/") || path.includes("/staff/"))
     return "Staff department";
+  if (path === "/accounts/superadmin/requesters/new/") return "Create requester";
+  if (path.startsWith("/accounts/superadmin/requesters/")) return "Requesters";
   if (path === "/accounts/superadmin/audit-logs/") return "Audit logs";
   if (path.startsWith("/accounts/superadmin")) return "Administration";
   return "Lab workspace";
@@ -4242,6 +5125,13 @@ function App() {
                 "catalog",
                 path.startsWith("/catalog/"),
               )}
+              {(user.role === "superadmin" || user.can_reports) &&
+                nav(
+                  "/reports/",
+                  "Reports & analytics",
+                  "requests",
+                  path === "/reports/",
+                )}
               {user.role === "superadmin" && (
                 <>
                   <p className="nav-section-title">Administration</p>
@@ -4250,7 +5140,14 @@ function App() {
                     "Superadmin",
                     "admin",
                     path.startsWith("/accounts/superadmin/") &&
-                      path !== "/accounts/superadmin/audit-logs/",
+                      path !== "/accounts/superadmin/audit-logs/" &&
+                      !path.startsWith("/accounts/superadmin/requesters/"),
+                  )}
+                  {nav(
+                    "/accounts/superadmin/requesters/",
+                    "Requesters",
+                    "users",
+                    path.startsWith("/accounts/superadmin/requesters/"),
                   )}
                   {nav(
                     "/accounts/superadmin/audit-logs/",
