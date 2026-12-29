@@ -9,6 +9,13 @@ server {
         return 200 "ok\n";
     }
 
+    location = /ca.crt {
+        alias /etc/nginx/tls/public/iitbhilai-lab-ca.crt;
+        default_type application/x-x509-ca-cert;
+        add_header Content-Disposition 'attachment; filename="iitbhilai-lab-ca.crt"';
+        add_header Cache-Control "public, max-age=3600";
+    }
+
     # Vite's original asset paths remain unchanged.
     location ^~ /static/portal/ {
         alias /usr/share/nginx/html/;
@@ -24,6 +31,86 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_connect_timeout 10s;
         proxy_read_timeout 120s;
+    }
+
+    location ^~ /media/ {
+        alias /var/www/media/;
+        autoindex off;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Content-Security-Policy "default-src 'none'; sandbox" always;
+        add_header Cache-Control "public, max-age=86400";
+    }
+
+    location = /favicon.ico {
+        access_log off;
+        root /usr/share/nginx/html;
+        add_header Cache-Control "public, max-age=604800";
+    }
+
+    location = /index.html {
+        root /usr/share/nginx/html;
+        add_header Cache-Control "no-cache" always;
+    }
+
+    location / {
+        root /usr/share/nginx/html;
+        try_files $uri $uri/ /index.html;
+    }
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name _;
+    client_max_body_size 25M;
+
+    ssl_certificate /etc/nginx/tls/server/server.crt;
+    ssl_certificate_key /etc/nginx/tls/server/server.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers HIGH:!aNULL:!MD5;
+    ssl_prefer_server_ciphers on;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 10m;
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "same-origin" always;
+
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    location = /ca.crt {
+        alias /etc/nginx/tls/public/iitbhilai-lab-ca.crt;
+        default_type application/x-x509-ca-cert;
+        add_header Content-Disposition 'attachment; filename="iitbhilai-lab-ca.crt"';
+        add_header Cache-Control "public, max-age=3600";
+    }
+
+    # Vite's original asset paths remain unchanged.
+    location ^~ /static/portal/ {
+        alias /usr/share/nginx/html/;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+
+    # Keep authentication and all API requests on the browser's origin.
+    location ~ ^/(api|admin|legacy|static)(/|$) {
+        proxy_pass http://${BACKEND_UPSTREAM};
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 120s;
+    }
+
+    location ^~ /media/ {
+        alias /var/www/media/;
+        autoindex off;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Content-Security-Policy "default-src 'none'; sandbox" always;
+        add_header Cache-Control "public, max-age=86400";
     }
 
     location = /favicon.ico {

@@ -120,6 +120,7 @@ export function resolveReceiveSelection(
   if (match) {
     return {
       category: match.category,
+      sub_category: match.sub_category ?? "",
       stock_type: match.stock_type,
       unit: match.unit,
       location: match.location,
@@ -127,6 +128,7 @@ export function resolveReceiveSelection(
   }
   return {
     category: defaults.category ?? "",
+    sub_category: defaults.sub_category ?? "",
     stock_type: itemTypeStockType || defaults.stock_type || "reusable",
     unit: defaults.unit ?? "pcs",
     location: defaults.location ?? "Lab store",
@@ -160,4 +162,52 @@ export function mergeScanIntoCodes(
     itemTotal: totals.get(code) || 1,
     grandTotal: Array.from(totals.values()).reduce((a, b) => a + b, 0),
   };
+}
+
+export async function apiForm<T>(
+  path: string,
+  method: "POST" | "PATCH",
+  formData: FormData,
+): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(BASE + path, {
+      method,
+      credentials: "same-origin",
+      headers: {
+        Accept: "application/json",
+        "X-CSRFToken": csrf,
+      },
+      body: formData,
+    });
+  } catch {
+    throw new ApiError(0, {
+      detail: "Connection lost while uploading image. Refresh and verify before retrying.",
+    });
+  }
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch {
+    data = { detail: "Unexpected server response." };
+  }
+  if (!response.ok) {
+    if (
+      typeof window !== "undefined" &&
+      typeof data === "object" &&
+      data !== null &&
+      (data as { code?: string }).code === "not_authenticated"
+    )
+      window.dispatchEvent(new Event("portal-session-expired"));
+    throw new ApiError(response.status, data);
+  }
+  return data as T;
+}
+
+export const INSTITUTE_EMAIL_DOMAIN = "iitbhilai.ac.in";
+
+export function isInstituteEmail(raw: string): boolean {
+  const email = raw.trim().toLowerCase();
+  const parts = email.split("@");
+  return parts.length === 2 && parts[0].length > 0 && parts[1] === INSTITUTE_EMAIL_DOMAIN;
 }

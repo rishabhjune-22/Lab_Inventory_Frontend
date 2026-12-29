@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="320" y2="200" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f2f6f3"/>
+      <stop offset="100%" stop-color="#e3ece5"/>
+    </linearGradient>
+    <linearGradient id="cubeTop" x1="110" y1="48" x2="210" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#d4e2d7"/>
+      <stop offset="100%" stop-color="#c0d3c4"/>
+    </linearGradient>
+  </defs>
+  <rect width="320" height="200" rx="12" fill="url(#bg)"/>
+  <circle cx="66" cy="44" r="46" fill="#dce8df" opacity="0.55"/>
+  <circle cx="272" cy="166" r="58" fill="#d3e1d6" opacity="0.5"/>
+  <path d="M160 48L212 76V128L160 156L108 128V76L160 48Z" fill="#dce7de" stroke="#8da593" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M160 48L212 76L160 104L108 76L160 48Z" fill="url(#cubeTop)" stroke="#8da593" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M160 104V156" stroke="#8da593" stroke-width="2" stroke-linecap="round"/>
+  <path d="M134 62L186 90" stroke="#a6bba9" stroke-width="2" stroke-linecap="round" stroke-dasharray="4 4"/>
+  <rect x="28" y="156" width="54" height="6" rx="3" fill="#cddcd0"/>
+  <rect x="28" y="168" width="34" height="6" rx="3" fill="#d8e4da"/>
+</svg>

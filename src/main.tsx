@@ -11,7 +11,9 @@ import { createRoot } from "react-dom/client";
 
 import {
   api,
+  apiForm,
   ApiError,
+  isInstituteEmail,
   setCsrf,
   token,
   quantityValid,
@@ -42,6 +44,8 @@ import type {
   IssueRequesterOption,
   RequesterDetail,
   ReportsResponse,
+  ItemImage,
+  SearchSuggestion,
   WebScanSession,
   WebScanEventsResponse,
 } from "./types";
@@ -278,6 +282,111 @@ function Pager({
   );
 }
 
+function SuggestDropdown({
+  query,
+  scope = "all",
+  open,
+  activeIdx,
+  onHover,
+  onPick,
+  onClose,
+  onItems,
+}: {
+  query: string;
+  scope?: string;
+  open: boolean;
+  activeIdx: number;
+  onHover: (idx: number) => void;
+  onPick: (s: SearchSuggestion) => void;
+  onClose: () => void;
+  onItems: (items: SearchSuggestion[]) => void;
+}) {
+  const [items, setItems] = useState<SearchSuggestion[]>([]);
+  const [loading, setLoading] = useState(false);
+  const trimmed = query.trim();
+
+  useEffect(() => {
+    if (!open || trimmed.length < 3) {
+      setItems([]);
+      onItems([]);
+      setLoading(false);
+      return;
+    }
+    const ctrl = new AbortController();
+    setLoading(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const resp = await fetch(
+          `/api/portal/v1/search-suggestions/?q=${encodeURIComponent(trimmed)}&scope=${encodeURIComponent(scope)}`,
+          { credentials: "same-origin", signal: ctrl.signal },
+        );
+        if (!resp.ok) throw new Error("fetch failed");
+        const data = (await resp.json()) as { results?: SearchSuggestion[] };
+        const list = data.results ?? [];
+        setItems(list);
+        onItems(list);
+      } catch {
+        if (!ctrl.signal.aborted) {
+          setItems([]);
+          onItems([]);
+        }
+      } finally {
+        if (!ctrl.signal.aborted) setLoading(false);
+      }
+    }, 180);
+    return () => {
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [trimmed, scope, open]);
+
+  if (!open || trimmed.length < 3) return null;
+  return (
+    <ul className="suggest-list" role="listbox" aria-label="Search suggestions">
+      {loading && !items.length && (
+        <li className="suggest-empty">Searching…</li>
+      )}
+      {!loading && !items.length && (
+        <li className="suggest-empty">No suggestions found for &ldquo;{trimmed}&rdquo;.</li>
+      )}
+      {items.map((s, idx) => (
+        <li
+          key={`${s.kind}-${s.value}-${s.href}-${idx}`}
+          role="option"
+          aria-selected={idx === activeIdx}
+          className={`suggest-item${idx === activeIdx ? " active" : ""}`}
+          onMouseEnter={() => onHover(idx)}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            onPick(s);
+          }}
+        >
+          <span className="suggest-item-main">
+            <span className="suggest-kind">{s.kind_label}</span>
+            <span className="suggest-text">
+              <b>{s.label}</b>
+              {s.sub && <small>{s.sub}</small>}
+            </span>
+          </span>
+          {s.href && (
+            <span
+              className="suggest-open"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onClose();
+                href(s.href);
+              }}
+            >
+              Open →
+            </span>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function Search({
   value,
   onChange,
@@ -286,6 +395,7 @@ function Search({
   label = "Search",
   button = "Search",
   className = "search",
+  suggestScope = "all",
 }: {
   value: string;
   onChange: (s: string) => void;
@@ -294,23 +404,82 @@ function Search({
   label?: string;
   button?: string;
   className?: string;
+  suggestScope?: string;
 }) {
   const [draft, set] = useState(value);
+  const [open, setOpen] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(-1);
+  const [suggestions, setSuggestions] = useState<SearchSuggestion[]>([]);
+
+  useEffect(() => {
+    set(value);
+  }, [value]);
+
+  function pick(s: SearchSuggestion) {
+    set(s.value);
+    setOpen(false);
+    setActiveIdx(-1);
+    onChange(s.value);
+  }
+
   return (
     <form
       className={className}
       onSubmit={(e) => {
         e.preventDefault();
+        setOpen(false);
+        setActiveIdx(-1);
         onChange(draft);
       }}
     >
-      <input
-        name="q"
-        aria-label={label}
-        placeholder={placeholder}
-        value={draft}
-        onChange={(e) => set(e.target.value)}
-      />
+      <div className="suggest-wrap">
+        <input
+          name="q"
+          autoComplete="off"
+          aria-label={label}
+          placeholder={placeholder}
+          value={draft}
+          onFocus={() => setOpen(true)}
+          onBlur={() => {
+            setOpen(false);
+            setActiveIdx(-1);
+          }}
+          onChange={(e) => {
+            set(e.target.value);
+            setOpen(true);
+            setActiveIdx(-1);
+          }}
+          onKeyDown={(e) => {
+            if (!open || !suggestions.length) {
+              if (e.key === "Escape") setOpen(false);
+              return;
+            }
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              setActiveIdx((i) => (i + 1) % suggestions.length);
+            } else if (e.key === "ArrowUp") {
+              e.preventDefault();
+              setActiveIdx((i) => (i - 1 + suggestions.length) % suggestions.length);
+            } else if (e.key === "Escape") {
+              setOpen(false);
+              setActiveIdx(-1);
+            } else if (e.key === "Enter" && activeIdx >= 0 && suggestions[activeIdx]) {
+              e.preventDefault();
+              pick(suggestions[activeIdx]);
+            }
+          }}
+        />
+        <SuggestDropdown
+          query={draft}
+          scope={suggestScope}
+          open={open}
+          activeIdx={activeIdx}
+          onHover={setActiveIdx}
+          onPick={pick}
+          onClose={() => setOpen(false)}
+          onItems={setSuggestions}
+        />
+      </div>
       {children}
       <button>{button}</button>
     </form>
@@ -569,6 +738,7 @@ function DynamicForm({
       if (kind === "receive") {
         receiveDefaults.current = {
           category: v.category ?? "",
+          sub_category: v.sub_category ?? "",
           stock_type: v.stock_type ?? "reusable",
           unit: v.unit ?? "pcs",
           location: v.location ?? "Lab store",
@@ -603,6 +773,8 @@ function DynamicForm({
         ? { branch: "", specialization: "" }
         : name === "branch"
           ? { specialization: "" }
+          : (kind === "receive" || kind === "component") && name === "category"
+            ? { sub_category: "" }
           : kind === "receive" &&
               name === "department" &&
               !customItemName &&
@@ -619,6 +791,22 @@ function DynamicForm({
   async function save(e: FormEvent) {
     e.preventDefault();
     setError("");
+    if (
+      [
+        "staff-signup",
+        "requester-signup",
+        "requester-create",
+        "requester-edit",
+        "assignment",
+        "recipient",
+      ].includes(kind) &&
+      typeof values.email === "string" &&
+      values.email.trim() !== "" &&
+      !isInstituteEmail(values.email)
+    ) {
+      setError("Email address must end with @iitbhilai.ac.in.");
+      return;
+    }
     setBusy(true);
     const payload = uncertain.current ?? { ...values, token: key.current };
     try {
@@ -629,6 +817,7 @@ function DynamicForm({
             "component",
             "department",
             "category",
+            "sub-category",
             "recipient",
             "course",
             "branch",
@@ -641,7 +830,11 @@ function DynamicForm({
       );
       uncertain.current = null;
       key.current = token();
-      await refresh();
+      const needsRole =
+        typeof result === "object" &&
+        result !== null &&
+        (result as { requires_role_selection?: boolean }).requires_role_selection;
+      if (!needsRole) await refresh();
       const success: Record<string, string> = {
         receive: `Received ${values.quantity} individual units. The item type keeps its shared barcode.`,
         issue: "Issue confirmed. Quantities are recorded against the borrower.",
@@ -754,6 +947,22 @@ function DynamicForm({
           )}
           {resource.data.fields.map((f) => {
             let choices = f.choices;
+            if ((kind === "receive" || kind === "component") && f.name === "sub_category" && options.data) {
+              const subs = (options.data.sub_categories ?? []).filter(
+                (s) => s.category_id === Number(values.category),
+              );
+              choices = [
+                [
+                  "",
+                  !values.category
+                    ? "Select a category first (optional)"
+                    : subs.length
+                      ? "No sub category"
+                      : "No sub categories for this category",
+                ],
+                ...subs.map((s) => [String(s.id), `${s.name} (${s.code})`] as [string, string]),
+              ];
+            }
             if (isRequesterForm && options.data) {
               if (f.name === "branch")
                 choices = [
@@ -816,7 +1025,10 @@ function DynamicForm({
                     (f.name === "specialization" &&
                       (!values.course ||
                         !values.branch ||
-                        choices.length === 1)))),
+                        choices.length === 1)))) ||
+                ((kind === "receive" || kind === "component") &&
+                  f.name === "sub_category" &&
+                  (!values.category || choices.length === 1)),
               min: f.min ?? undefined,
               max: f.max ?? undefined,
               maxLength: f.maxLength ?? undefined,
@@ -1025,6 +1237,47 @@ function DynamicForm({
                       {...props}
                       type={f.type}
                       value={String(value)}
+                      placeholder={
+                        kind === "login" && f.name === "username"
+                          ? "abhigyats or abhigyats@iitbhilai.ac.in"
+                          : f.type === "email" &&
+                              [
+                                "staff-signup",
+                                "requester-signup",
+                                "requester-create",
+                                "requester-edit",
+                                "assignment",
+                                "recipient",
+                              ].includes(kind)
+                            ? "abhigyats@iitbhilai.ac.in"
+                            : undefined
+                      }
+                      pattern={
+                        f.type === "email" &&
+                        [
+                          "staff-signup",
+                          "requester-signup",
+                          "requester-create",
+                          "requester-edit",
+                          "assignment",
+                          "recipient",
+                        ].includes(kind)
+                          ? "^[^@\s]+@[iI][iI][tT][bB][hH][iI][lL][aA][iI]\.[aA][cC]\.[iI][nN]$"
+                          : undefined
+                      }
+                      title={
+                        f.type === "email" &&
+                        [
+                          "staff-signup",
+                          "requester-signup",
+                          "requester-create",
+                          "requester-edit",
+                          "assignment",
+                          "recipient",
+                        ].includes(kind)
+                          ? "Email address must end with @iitbhilai.ac.in"
+                          : undefined
+                      }
                       autoComplete={
                         f.autocomplete ||
                         (f.type === "password"
@@ -1124,6 +1377,7 @@ function InventoryScreen({ requester = false }: { requester?: boolean }) {
                 setQ(x);
                 setP(1);
               }}
+              suggestScope="inventory"
               label="Search available items"
               placeholder="Search items, categories, or departments"
             />
@@ -1195,6 +1449,7 @@ function InventoryScreen({ requester = false }: { requester?: boolean }) {
                 setQ(x);
                 setP(1);
               }}
+              suggestScope="inventory"
               label="Search inventory"
               placeholder="Item name, shared barcode, or department"
             >
@@ -1243,10 +1498,20 @@ function InventoryScreen({ requester = false }: { requester?: boolean }) {
                             </Link>
                           </td>
                           <td>
-                            {x.name}
-                            <small>
-                              {x.department_code} · {x.stock_type_display}
-                            </small>
+                            <Link to={`/stock/${x.id}/`} className="item-cell" style={{ color: "inherit", textDecoration: "none" }}>
+                              <img
+                                className="item-thumb"
+                                src={x.primary_image || PLACEHOLDER_IMAGE}
+                                alt={x.name}
+                              />
+                              <span>
+                                <b>{x.name}</b>
+                                <small>
+                                  {x.department_code} · {x.stock_type_display}
+                                  {x.image_count ? ` · ${x.image_count} photo${x.image_count === 1 ? "" : "s"}` : ""}
+                                </small>
+                              </span>
+                            </Link>
                           </td>
                           <td>
                             {x.available} {x.unit}
@@ -1298,7 +1563,21 @@ function Product({ item }: { item: Stock }) {
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const { notice, refreshCart } = useContext(Auth);
+  const [previewImages, setPreviewImages] = useState<ItemImage[] | null>(null);
+  const [previewIdx, setPreviewIdx] = useState(0);
   const keys = useRef({ cart: token(), request: token() });
+  async function openGallery() {
+    if (!item.item_type_id || !item.image_count) return;
+    try {
+      const data = await api<{ results: ItemImage[] }>(`item-types/${item.item_type_id}/images/`);
+      if (data.results.length) {
+        setPreviewImages(data.results);
+        setPreviewIdx(0);
+      }
+    } catch {
+      /* ignore preview errors */
+    }
+  }
   async function act(mode: "cart" | "request") {
     setBusy(true);
     setError("");
@@ -1332,15 +1611,41 @@ function Product({ item }: { item: Stock }) {
     <article
       className={`product-card${!item.available ? " out-of-stock" : ""}`}
     >
+      <button
+        type="button"
+        className="product-cover-btn"
+        onClick={() => void openGallery()}
+        disabled={!item.image_count}
+        aria-label={item.image_count ? `View ${item.image_count} photo(s) of ${item.name}` : item.name}
+      >
+        <img
+          className="product-cover"
+          src={item.primary_image || PLACEHOLDER_IMAGE}
+          alt={item.name}
+        />
+        {!!item.image_count && (
+          <span className="product-image-count">
+            {item.image_count} photo{item.image_count === 1 ? "" : "s"}
+          </span>
+        )}
+      </button>
       <div className="product-top">
-        <span className="product-symbol">
-          <Icon name="box" />
-        </span>
         <span className="product-kind">{item.stock_type_display}</span>
       </div>
+      {previewImages && (
+        <ImageLightbox
+          images={previewImages}
+          index={previewIdx}
+          title={item.name}
+          onClose={() => setPreviewImages(null)}
+          onChangeIndex={setPreviewIdx}
+        />
+      )}
       <h2>{item.name}</h2>
       <div className="product-category">
-        {item.category || "Lab essentials"}
+        {item.category
+          ? `${item.category}${item.sub_category ? ` → ${item.sub_category}` : ""}`
+          : "Lab essentials"}
       </div>
       <div className="product-meta">
         <span className="mono">{item.barcode}</span>
@@ -1478,6 +1783,7 @@ function HistoryScreen() {
             setQ(x);
             setP(1);
           }}
+          suggestScope="history"
           label="Search history"
           placeholder="Roll / employee ID, recipient name, item name, or shared barcode"
         />
@@ -1599,6 +1905,364 @@ function Borrowings({
   );
 }
 
+
+const PLACEHOLDER_IMAGE = "/static/portal/placeholder-component.svg";
+
+function ImageLightbox({
+  images,
+  index,
+  title,
+  onClose,
+  onChangeIndex,
+}: {
+  images: ItemImage[];
+  index: number;
+  title: string;
+  onClose: () => void;
+  onChangeIndex: (next: number) => void;
+}) {
+  if (!images.length || index < 0 || index >= images.length) return null;
+  const current = images[index];
+  return (
+    <div
+      className="image-lightbox"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Images for ${title}`}
+      onClick={onClose}
+    >
+      <div className="image-lightbox-card" onClick={(e) => e.stopPropagation()}>
+        <img src={current.url} alt={current.label || title} />
+        <div className="image-lightbox-bar">
+          <div>
+            <b>{current.label || `${title} — Photo ${index + 1}`}</b>
+            <small className="muted" style={{ display: "block" }}>
+              {index + 1} of {images.length}
+              {current.uploaded_by ? ` · Uploaded by ${current.uploaded_by}` : ""}
+            </small>
+          </div>
+          <div className="catalog-actions">
+            {images.length > 1 && (
+              <>
+                <button
+                  type="button"
+                  className="secondary small-action"
+                  onClick={() =>
+                    onChangeIndex((index - 1 + images.length) % images.length)
+                  }
+                >
+                  ← Prev
+                </button>
+                <button
+                  type="button"
+                  className="secondary small-action"
+                  onClick={() => onChangeIndex((index + 1) % images.length)}
+                >
+                  Next →
+                </button>
+              </>
+            )}
+            <button type="button" className="secondary small-action" onClick={onClose}>
+              Close
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ItemImagesManager({
+  itemTypeId,
+  title,
+  readOnly = false,
+  onChanged,
+}: {
+  itemTypeId: number;
+  title: string;
+  readOnly?: boolean;
+  onChanged?: () => void;
+}) {
+  const { notice } = useContext(Auth);
+  const res = useResource<{ results: ItemImage[] }>(`item-types/${itemTypeId}/images/`);
+  const [files, setFiles] = useState<File[]>([]);
+  const [label, setLabel] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editLabel, setEditLabel] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const replaceInputRef = useRef<HTMLInputElement>(null);
+  const replaceTargetRef = useRef<number | null>(null);
+
+  const images = res.data?.results ?? [];
+
+  async function uploadSelected(e: FormEvent) {
+    e.preventDefault();
+    if (!files.length) {
+      setError("Choose one or more PNG, JPG, GIF, or WebP images.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const fd = new FormData();
+      for (const f of files) fd.append("images", f);
+      if (label.trim()) fd.append("label", label.trim());
+      await apiForm(`item-types/${itemTypeId}/images/`, "POST", fd);
+      setFiles([]);
+      setLabel("");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      notice(`Uploaded ${files.length} image${files.length === 1 ? "" : "s"}.`);
+      res.reload();
+      onChanged?.();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleReplaceFile(file: File | undefined) {
+    const imgId = replaceTargetRef.current;
+    if (!file || imgId === null) return;
+    setBusy(true);
+    setError("");
+    try {
+      const fd = new FormData();
+      fd.append("image", file);
+      await apiForm(`item-types/${itemTypeId}/images/${imgId}/`, "PATCH", fd);
+      notice("Image replaced.");
+      res.reload();
+      onChanged?.();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+      replaceTargetRef.current = null;
+      if (replaceInputRef.current) replaceInputRef.current.value = "";
+    }
+  }
+
+  async function saveLabel(imgId: number) {
+    setBusy(true);
+    setError("");
+    try {
+      await api(`item-types/${itemTypeId}/images/${imgId}/`, "PATCH", {
+        label: editLabel.trim(),
+      });
+      setEditingId(null);
+      notice("Image caption updated.");
+      res.reload();
+      onChanged?.();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteImage(imgId: number) {
+    setBusy(true);
+    setError("");
+    try {
+      await api(`item-types/${itemTypeId}/images/${imgId}/`, "DELETE", {});
+      setConfirmDeleteId(null);
+      notice("Image deleted.");
+      res.reload();
+      onChanged?.();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="panel spares">
+      <div className="heading">
+        <div>
+          <h2>Images</h2>
+          <p className="muted">
+            Shared photos for <b>{title}</b> across departments (e.g. with box, without box, front view).
+          </p>
+        </div>
+        <span className="table-count">
+          {images.length} photo{images.length === 1 ? "" : "s"}
+        </span>
+      </div>
+      <ErrorBox message={error || res.error} />
+      {!readOnly && (
+        <form className="image-upload-bar" onSubmit={uploadSelected}>
+          <label>
+            Add image(s) (PNG, JPG, GIF, WebP · max 10 MB)
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              disabled={busy}
+              onChange={(e) => setFiles(Array.from(e.target.files ?? []))}
+            />
+          </label>
+          <label>
+            Label / caption (optional)
+            <input
+              type="text"
+              placeholder="e.g. With box / Without box"
+              maxLength={120}
+              disabled={busy}
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+            />
+          </label>
+          <button type="submit" disabled={busy || !files.length}>
+            {busy ? "Uploading…" : `Upload${files.length ? ` (${files.length})` : ""}`}
+          </button>
+        </form>
+      )}
+      <input
+        ref={replaceInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        className="hidden"
+        onChange={(e) => void handleReplaceFile(e.target.files?.[0])}
+      />
+      {images.length > 0 ? (
+        <div className="images-grid">
+          {images.map((img, idx) => (
+            <article className="image-card" key={img.id}>
+              <button
+                type="button"
+                className="image-card-preview"
+                onClick={() => setLightboxIdx(idx)}
+                aria-label={`View ${img.label || title}`}
+              >
+                <img src={img.url} alt={img.label || title} />
+              </button>
+              <div className="image-card-body">
+                {editingId === img.id ? (
+                  <div className="catalog-actions">
+                    <input
+                      type="text"
+                      value={editLabel}
+                      maxLength={120}
+                      placeholder="Caption"
+                      onChange={(e) => setEditLabel(e.target.value)}
+                      style={{ flex: 1, minWidth: 100, padding: "4px 6px", fontSize: 11 }}
+                    />
+                    <button
+                      type="button"
+                      className="small-action"
+                      disabled={busy}
+                      onClick={() => void saveLabel(img.id)}
+                    >
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary small-action"
+                      onClick={() => setEditingId(null)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <div className="image-card-meta">
+                    <b>{img.label || `Photo ${idx + 1}`}</b>
+                    <small>
+                      {date(img.created_at)}
+                      {img.uploaded_by ? ` · ${img.uploaded_by}` : ""}
+                    </small>
+                  </div>
+                )}
+                {!readOnly && editingId !== img.id && (
+                  <div className="image-card-actions">
+                    {confirmDeleteId === img.id ? (
+                      <>
+                        <small className="confirm-text">Are you sure?</small>
+                        <button
+                          type="button"
+                          className="danger small-action"
+                          disabled={busy}
+                          onClick={() => void deleteImage(img.id)}
+                        >
+                          Delete
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary small-action"
+                          onClick={() => setConfirmDeleteId(null)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="secondary small-action"
+                          disabled={busy}
+                          onClick={() => {
+                            replaceTargetRef.current = img.id;
+                            replaceInputRef.current?.click();
+                          }}
+                        >
+                          Replace
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary small-action"
+                          disabled={busy}
+                          onClick={() => {
+                            setEditingId(img.id);
+                            setEditLabel(img.label);
+                          }}
+                        >
+                          Label
+                        </button>
+                        <button
+                          type="button"
+                          className="danger small-action"
+                          disabled={busy}
+                          onClick={() => setConfirmDeleteId(img.id)}
+                        >
+                          Delete
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            </article>
+          ))}
+        </div>
+      ) : (
+        <div className="image-placeholder-empty">
+          <img src={PLACEHOLDER_IMAGE} alt="No photo uploaded yet" />
+          <div>
+            <b>No photos uploaded yet</b>
+            <small className="muted" style={{ display: "block" }}>
+              An abstract placeholder is shown in inventory and requester catalogs until you upload an image.
+            </small>
+          </div>
+        </div>
+      )}
+      {lightboxIdx !== null && (
+        <ImageLightbox
+          images={images}
+          index={lightboxIdx}
+          title={title}
+          onClose={() => setLightboxIdx(null)}
+          onChangeIndex={setLightboxIdx}
+        />
+      )}
+    </section>
+  );
+}
+
 function DetailScreen({ id }: { id: string }) {
   const r = useResource<Detail>(`inventory/${id}/`);
   return (
@@ -1634,10 +2298,23 @@ function DetailScreen({ id }: { id: string }) {
               </dd>
               <dt>Stock type</dt>
               <dd>{r.data.stock_type_display}</dd>
+              <dt>Category</dt>
+              <dd>
+                {r.data.category
+                  ? `${r.data.category}${r.data.sub_category ? ` → ${r.data.sub_category}` : ""}`
+                  : "—"}
+              </dd>
               <dt>Location</dt>
               <dd>{r.data.location}</dd>
             </dl>
           </section>
+          {r.data.item_type_id && (
+            <ItemImagesManager
+              itemTypeId={r.data.item_type_id}
+              title={r.data.name}
+              onChanged={r.reload}
+            />
+          )}
           <section className="panel spares">
             <h2>Borrower history</h2>
             <Borrowings loans={r.data.borrowings} />
@@ -2304,6 +2981,7 @@ function RequestsScreen() {
           <Search
             className="search panel"
             value={q}
+            suggestScope="requests"
             label="Search requests"
             placeholder="Requester name, roll number, or email"
             onChange={(v) => {
@@ -2766,7 +3444,7 @@ function SoftDeleteAction({
   notes = "",
   onDone,
 }: {
-  kind: "item-type" | "department" | "course" | "branch" | "specialization" | "staff" | "requester";
+  kind: "item-type" | "department" | "category" | "sub-category" | "course" | "branch" | "specialization" | "staff" | "requester";
   id: number;
   label: string;
   notes?: string;
@@ -2780,7 +3458,9 @@ function SoftDeleteAction({
   const displayKind =
     kind === "item-type"
       ? "Item type"
-      : kind.charAt(0).toUpperCase() + kind.slice(1);
+      : kind === "sub-category"
+        ? "Sub category"
+        : kind.charAt(0).toUpperCase() + kind.slice(1);
   async function remove() {
     setBusy(true);
     setError("");
@@ -3073,6 +3753,34 @@ function CatalogScreen({ academic = false }: { academic?: boolean }) {
                   Hardware.
                 </p>
               )}
+                          <div className="heading" style={{ marginTop: 22, paddingTop: 18, borderTop: "1px solid var(--line)" }}>
+                <h2>Sub categories</h2>
+                <Link to="/catalog/sub-category/new/">+ Add sub category</Link>
+              </div>
+              {(r.data.sub_categories ?? []).map((s) => (
+                <div className="catalog-row" key={s.id}>
+                  <div>
+                    <b>
+                      {s.category_name} → {s.name} · {s.code}
+                    </b>
+                    <small>{s.description}</small>
+                  </div>
+                  <div className="catalog-actions">
+                    <Link to={`/catalog/sub-category/${s.id}/`}>Edit</Link>
+                    <SoftDeleteAction
+                      kind="sub-category"
+                      id={s.id}
+                      label={s.name}
+                      onDone={r.reload}
+                    />
+                  </div>
+                </div>
+              ))}
+              {!(r.data.sub_categories ?? []).length && (
+                <p className="muted">
+                  Optional sub categories help refine items (e.g. Department Consumables → Computer Peripherals).
+                </p>
+              )}
             </section>
           </div>
           <section className="panel spares">
@@ -3082,11 +3790,22 @@ function CatalogScreen({ academic = false }: { academic?: boolean }) {
             </div>
             {(r.data.item_types ?? []).map((t) => (
               <div className="catalog-row" key={t.id}>
-                <div>
-                  <b>
-                    <span className="mono">{t.barcode}</span> · {t.name}
-                  </b>
-                  {t.stock_type_display && <small>{t.stock_type_display}</small>}
+                <div className="item-cell">
+                  <img
+                    className="item-thumb"
+                    src={t.primary_image || PLACEHOLDER_IMAGE}
+                    alt={t.name}
+                  />
+                  <div>
+                    <b>
+                      <span className="mono">{t.barcode}</span> · {t.name}
+                    </b>
+                    <small>
+                      {t.stock_type_display || ""}
+                      {t.stock_type_display ? " · " : ""}
+                      {t.image_count || 0} photo{(t.image_count || 0) === 1 ? "" : "s"}
+                    </small>
+                  </div>
                 </div>
                 <div className="catalog-actions">
                   <Link to={`/catalog/item-type/${t.id}/`}>Edit</Link>
@@ -3142,6 +3861,7 @@ function CatalogScreen({ academic = false }: { academic?: boolean }) {
                 setQ(v);
                 setP(1);
               }}
+              suggestScope="catalog"
               label="Search recipients"
               placeholder="Roll / employee ID, name, or email"
               button="Search recipients"
@@ -3208,7 +3928,7 @@ function CatalogEditor({ kind, id }: { kind: string; id?: string }) {
       kind === "department" &&
       !id &&
       location.pathname.startsWith("/accounts/"),
-    kindLabel = kind === "item-type" ? "item type" : kind;
+    kindLabel = kind === "item-type" ? "item type" : kind === "sub-category" ? "sub category" : kind;
   const title = newDepartment
     ? "Create department"
     : `${id ? "Edit" : "Add"} ${kindLabel}`;
@@ -3249,7 +3969,10 @@ function CatalogEditor({ kind, id }: { kind: string; id?: string }) {
           )
         }
       />
-      {id && ["item-type", "department", "course", "branch", "specialization"].includes(kind) && (
+      {id && kind === "item-type" && (
+        <ItemImagesManager itemTypeId={Number(id)} title={`Item type #${id}`} />
+      )}
+      {id && ["item-type", "department", "category", "sub-category", "course", "branch", "specialization"].includes(kind) && (
         <section className="panel form-panel">
           <div className="catalog-row">
             <div>
@@ -3259,18 +3982,234 @@ function CatalogEditor({ kind, id }: { kind: string; id?: string }) {
               </small>
             </div>
             <SoftDeleteAction
-              kind={kind as "item-type" | "department" | "course" | "branch" | "specialization"}
+              kind={kind as "item-type" | "department" | "category" | "sub-category" | "course" | "branch" | "specialization"}
               id={Number(id)}
               label={`${kindLabel} #${id}`}
               onDone={() =>
                 href(
-                  kind === "item-type" ? "/catalog/" : "/accounts/superadmin/",
+                  ["item-type", "category", "sub-category"].includes(kind) ? "/catalog/" : "/accounts/superadmin/",
                 )
               }
             />
           </div>
         </section>
       )}
+    </div>
+  );
+}
+
+
+function GrantRequesterModal({
+  userId,
+  name,
+  onClose,
+  onDone,
+}: {
+  userId: number;
+  name: string;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const options = useResource<Options>("options/");
+  const [roll, setRoll] = useState(""),
+    [contact, setContact] = useState(""),
+    [course, setCourse] = useState(""),
+    [branch, setBranch] = useState(""),
+    [spec, setSpec] = useState(""),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  const k = useRef(token());
+  const { notice } = useContext(Auth);
+
+  const branches = (options.data?.branches ?? []).filter((b) =>
+    (options.data?.courses ?? [])
+      .find((c) => c.id === Number(course))
+      ?.branches.includes(b.id),
+  );
+  const specs = (options.data?.specializations ?? []).filter(
+    (s) =>
+      s.course_id === Number(course) &&
+      s.academic_branch_id === Number(branch),
+  );
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await api(`users/${userId}/grant-requester/`, "POST", {
+        token: k.current,
+        roll_number: roll,
+        contact_number: contact,
+        course: Number(course),
+        branch: Number(branch),
+        specialization: spec ? Number(spec) : null,
+      });
+      notice(`Requester access granted to ${name}.`);
+      onDone();
+      onClose();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <h3>Grant requester access</h3>
+        <p className="muted" style={{ fontSize: 12 }}>
+          Enable <b>{name}</b> to also sign in as a Requester.
+        </p>
+        <ErrorBox message={error || options.error} />
+        <form onSubmit={submit}>
+          <p>
+            <label>Roll / employee ID</label>
+            <input required value={roll} onChange={(e) => setRoll(e.target.value)} placeholder="e.g. EMP1042" />
+          </p>
+          <p>
+            <label>Contact no. (optional)</label>
+            <input type="tel" value={contact} onChange={(e) => setContact(e.target.value)} placeholder="+91 9876543210" />
+          </p>
+          <p>
+            <label>Course / category</label>
+            <select
+              required
+              value={course}
+              onChange={(e) => {
+                setCourse(e.target.value);
+                setBranch("");
+                setSpec("");
+              }}
+            >
+              <option value="">Select course</option>
+              {(options.data?.courses ?? []).map((c) => (
+                <option key={c.id} value={String(c.id)}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </p>
+          <p>
+            <label>Branch / discipline</label>
+            <select
+              required
+              disabled={!course}
+              value={branch}
+              onChange={(e) => {
+                setBranch(e.target.value);
+                setSpec("");
+              }}
+            >
+              <option value="">{course ? "Select branch" : "Select a course first"}</option>
+              {branches.map((b) => (
+                <option key={b.id} value={String(b.id)}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          </p>
+          {specs.length > 0 && (
+            <p>
+              <label>Specialization (optional)</label>
+              <select value={spec} onChange={(e) => setSpec(e.target.value)}>
+                <option value="">No specialization</option>
+                {specs.map((s) => (
+                  <option key={s.id} value={String(s.id)}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </p>
+          )}
+          <div className="catalog-actions" style={{ marginTop: 16 }}>
+            <button type="submit" disabled={busy}>
+              {busy ? "Granting…" : "Grant requester access"}
+            </button>
+            <button type="button" className="secondary" onClick={onClose}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function GrantStaffModal({
+  userId,
+  name,
+  onClose,
+  onDone,
+}: {
+  userId: number;
+  name: string;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const options = useResource<Options>("options/");
+  const [department, setDepartment] = useState(""),
+    [designation, setDesignation] = useState(""),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  const k = useRef(token());
+  const { notice } = useContext(Auth);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await api(`users/${userId}/grant-staff/`, "POST", {
+        token: k.current,
+        department: Number(department),
+        designation,
+      });
+      notice(`Staff access granted to ${name}.`);
+      onDone();
+      onClose();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <h3>Grant staff access</h3>
+        <p className="muted" style={{ fontSize: 12 }}>
+          Enable <b>{name}</b> to also sign in as Lab Staff.
+        </p>
+        <ErrorBox message={error || options.error} />
+        <form onSubmit={submit}>
+          <p>
+            <label>Department</label>
+            <select required value={department} onChange={(e) => setDepartment(e.target.value)}>
+              <option value="">Select department</option>
+              {(options.data?.departments ?? []).map((d) => (
+                <option key={d.id} value={String(d.id)}>
+                  {d.code} — {d.name}
+                </option>
+              ))}
+            </select>
+          </p>
+          <p>
+            <label>Designation</label>
+            <input required value={designation} onChange={(e) => setDesignation(e.target.value)} placeholder="e.g. Junior Technical Assistant" />
+          </p>
+          <div className="catalog-actions" style={{ marginTop: 16 }}>
+            <button type="submit" disabled={busy}>
+              {busy ? "Granting…" : "Grant staff access"}
+            </button>
+            <button type="button" className="secondary" onClick={onClose}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      </div>
     </div>
   );
 }
@@ -3283,7 +4222,8 @@ function AdminScreen() {
     [p, setP] = useState(1),
     [notes, setNotes] = useState<Record<number, string>>({}),
     [error, setError] = useState(""),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    [grantReqTarget, setGrantReqTarget] = useState<{ userId: number; name: string } | null>(null);
   const r = useResource<StaffPage>(
       `staff/?status=${status}&q=${encodeURIComponent(q)}&page=${p}`,
     ),
@@ -3380,6 +4320,7 @@ function AdminScreen() {
             setQ(v);
             setP(1);
           }}
+          suggestScope="staff"
           label="Search staff applications"
           placeholder="Search name, email, designation, or department"
         >
@@ -3583,6 +4524,42 @@ function AdminScreen() {
                                       Reports/Analytics
                                     </span>
                                   )}
+                                  {a.has_requester ? (
+                                    <>
+                                      <span className="badge ok">Requester access</span>
+                                      <button
+                                        type="button"
+                                        className="secondary small-action"
+                                        disabled={busy}
+                                        onClick={async () => {
+                                          setBusy(true);
+                                          setError("");
+                                          try {
+                                            await api(`users/${a.user_id}/revoke-requester/`, "POST", { token: token() });
+                                            notice("Requester access revoked.");
+                                            r.reload();
+                                          } catch (err) {
+                                            setError((err as Error).message);
+                                          } finally {
+                                            setBusy(false);
+                                          }
+                                        }}
+                                      >
+                                        Revoke Requester
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="secondary small-action"
+                                      disabled={busy}
+                                      onClick={() =>
+                                        setGrantReqTarget({ userId: a.user_id, name: a.name })
+                                      }
+                                    >
+                                      Grant Requester
+                                    </button>
+                                  )}
                                 </div>
                               )}
                             </>
@@ -3703,6 +4680,14 @@ function AdminScreen() {
               </details>
             )}
           </section>
+          {grantReqTarget && (
+            <GrantRequesterModal
+              userId={grantReqTarget.userId}
+              name={grantReqTarget.name}
+              onClose={() => setGrantReqTarget(null)}
+              onDone={r.reload}
+            />
+          )}
           <AcademicSections data={overview.data} onReload={overview.reload} />
           <section className="panel spares">
             <div className="heading">
@@ -3742,6 +4727,58 @@ function AdminScreen() {
                     <tr>
                       <td colSpan={4} className="empty">
                         No categories configured yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <div className="heading" style={{ marginTop: 22, paddingTop: 18, borderTop: "1px solid var(--line)" }}>
+              <div>
+                <h2>Sub categories (optional)</h2>
+                <p className="muted">
+                  Organize items under a category (e.g. Department Consumables → Computer Peripherals).
+                </p>
+              </div>
+              <Link className="button secondary" to="/catalog/sub-category/new/">
+                + Add sub category
+              </Link>
+            </div>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Category</th>
+                    <th>Sub category</th>
+                    <th>Code</th>
+                    <th>Description</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(overview.data.sub_categories ?? []).map((s) => (
+                    <tr key={s.id}>
+                      <td>{s.category_name}</td>
+                      <td>{s.name}</td>
+                      <td>{s.code}</td>
+                      <td>{s.description || "—"}</td>
+                      <td>
+                        <div className="catalog-actions">
+                          <Link to={`/catalog/sub-category/${s.id}/`}>Edit</Link>
+                          <SoftDeleteAction
+                            kind="sub-category"
+                            id={s.id}
+                            label={s.name}
+                            onDone={overview.reload}
+                          />
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {!(overview.data.sub_categories ?? []).length && (
+                    <tr>
+                      <td colSpan={5} className="empty">
+                        No sub categories configured yet.
                       </td>
                     </tr>
                   )}
@@ -3805,7 +4842,8 @@ function RequestersScreen() {
     [q, setQ] = useState(""),
     [p, setP] = useState(1),
     [error, setError] = useState(""),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    [grantStaffTarget, setGrantStaffTarget] = useState<{ userId: number; name: string } | null>(null);
   const r = useResource<RequesterPage>(
     `requesters/?status=${status}&q=${encodeURIComponent(q)}&page=${p}`,
   );
@@ -3850,6 +4888,14 @@ function RequestersScreen() {
           + Create requester
         </Link>
       </Heading>
+      {grantStaffTarget && (
+        <GrantStaffModal
+          userId={grantStaffTarget.userId}
+          name={grantStaffTarget.name}
+          onClose={() => setGrantStaffTarget(null)}
+          onDone={r.reload}
+        />
+      )}
       <div className="stats">
         {[
           ["all", "Total requesters", "Active & deactivated accounts"],
@@ -3870,6 +4916,7 @@ function RequestersScreen() {
             setQ(v);
             setP(1);
           }}
+          suggestScope="requesters"
           label="Search requesters"
           placeholder="Search name, roll number, email, contact, or branch"
         >
@@ -3929,6 +4976,41 @@ function RequestersScreen() {
                           >
                             Edit
                           </Link>
+                          {req.has_staff ? (
+                            <button
+                              type="button"
+                              className="secondary small-action"
+                              disabled={busy}
+                              onClick={async () => {
+                                setBusy(true);
+                                setError("");
+                                try {
+                                  await api(`users/${req.user_id}/revoke-staff/`, "POST", { token: token() });
+                                  notice("Staff access revoked.");
+                                  r.reload();
+                                } catch (err) {
+                                  setError((err as Error).message);
+                                } finally {
+                                  setBusy(false);
+                                }
+                              }}
+                            >
+                              Revoke Staff
+                            </button>
+                          ) : (
+                            req.active && (
+                              <button
+                                type="button"
+                                className="secondary small-action"
+                                disabled={busy}
+                                onClick={() =>
+                                  setGrantStaffTarget({ userId: req.user_id, name: req.name })
+                                }
+                              >
+                                Grant Staff
+                              </button>
+                            )
+                          )}
                           <button
                             type="button"
                             className="secondary small-action"
@@ -4123,8 +5205,12 @@ function RequesterDetailScreen({ id }: { id: string }) {
 function ReportsScreen() {
   const [department, setDepartment] = useState(""),
     [status, setStatus] = useState("all"),
+    [qOpen, setQOpen] = useState(false),
+    [qIdx, setQIdx] = useState(-1),
+    [qSuggest, setQSuggest] = useState<SearchSuggestion[]>([]),
     [stockType, setStockType] = useState("all"),
     [category, setCategory] = useState(""),
+    [subCategory, setSubCategory] = useState(""),
     [course, setCourse] = useState(""),
     [dateFrom, setDateFrom] = useState(""),
     [dateTo, setDateTo] = useState(""),
@@ -4136,6 +5222,7 @@ function ReportsScreen() {
   if (status && status !== "all") queryParams.set("status", status);
   if (stockType && stockType !== "all") queryParams.set("stock_type", stockType);
   if (category) queryParams.set("category", category);
+  if (subCategory) queryParams.set("sub_category", subCategory);
   if (course) queryParams.set("course", course);
   if (dateFrom) queryParams.set("date_from", dateFrom);
   if (dateTo) queryParams.set("date_to", dateTo);
@@ -4276,6 +5363,7 @@ function ReportsScreen() {
               value={category}
               onChange={(e) => {
                 setCategory(e.target.value);
+                setSubCategory("");
                 setP(1);
               }}
             >
@@ -4285,6 +5373,25 @@ function ReportsScreen() {
                   {c.name}
                 </option>
               ))}
+            </select>
+          </label>
+          <label>
+            Sub category
+            <select
+              value={subCategory}
+              onChange={(e) => {
+                setSubCategory(e.target.value);
+                setP(1);
+              }}
+            >
+              <option value="">All sub categories</option>
+              {(r.data?.meta.sub_categories ?? [])
+                .filter((s) => !category || s.category_id === Number(category))
+                .map((s) => (
+                  <option key={s.id} value={String(s.id)}>
+                    {s.name}
+                  </option>
+                ))}
             </select>
           </label>
           <label>
@@ -4328,15 +5435,58 @@ function ReportsScreen() {
           </label>
           <label className="reports-filter-search">
             Search
-            <input
-              type="text"
-              placeholder="Component, barcode, roll/ID, name, email..."
-              value={q}
-              onChange={(e) => {
-                setQ(e.target.value);
-                setP(1);
-              }}
-            />
+            <div className="suggest-wrap">
+              <input
+                type="text"
+                autoComplete="off"
+                placeholder="Component, barcode, roll/ID, name, email..."
+                value={q}
+                onFocus={() => setQOpen(true)}
+                onBlur={() => {
+                  setQOpen(false);
+                  setQIdx(-1);
+                }}
+                onChange={(e) => {
+                  setQ(e.target.value);
+                  setP(1);
+                  setQOpen(true);
+                  setQIdx(-1);
+                }}
+                onKeyDown={(e) => {
+                  if (!qOpen || !qSuggest.length) return;
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setQIdx((i) => (i + 1) % qSuggest.length);
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setQIdx((i) => (i - 1 + qSuggest.length) % qSuggest.length);
+                  } else if (e.key === "Escape") {
+                    setQOpen(false);
+                  } else if (e.key === "Enter" && qIdx >= 0 && qSuggest[qIdx]) {
+                    e.preventDefault();
+                    setQ(qSuggest[qIdx].value);
+                    setP(1);
+                    setQOpen(false);
+                    setQIdx(-1);
+                  }
+                }}
+              />
+              <SuggestDropdown
+                query={q}
+                scope="reports"
+                open={qOpen}
+                activeIdx={qIdx}
+                onHover={setQIdx}
+                onPick={(s) => {
+                  setQ(s.value);
+                  setP(1);
+                  setQOpen(false);
+                  setQIdx(-1);
+                }}
+                onClose={() => setQOpen(false)}
+                onItems={setQSuggest}
+              />
+            </div>
           </label>
         </div>
         <ErrorBox message={r.error} />
@@ -4371,7 +5521,11 @@ function ReportsScreen() {
                       </td>
                       <td>
                         {row.department_code}
-                        <small>{row.category || "—"}</small>
+                        <small>
+                          {row.category
+                            ? `${row.category}${row.sub_category ? ` → ${row.sub_category}` : ""}`
+                            : "—"}
+                        </small>
                       </td>
                       <td>{row.stock_type_label}</td>
                       <td>
@@ -4489,6 +5643,7 @@ function AuditLogsScreen() {
             setQ(x);
             setP(1);
           }}
+          suggestScope="audit"
           label="Search audit logs"
           placeholder="Actor, action, target, department, details, or IP"
         />
@@ -4565,49 +5720,158 @@ function AuthScreen({
 }: {
   kind: "login" | "staff-signup" | "requester-signup";
 }) {
+  const { refresh } = useContext(Auth);
+  const [rolePrompt, setRolePrompt] = useState<{
+    available_roles: string[];
+    user_name: string;
+  } | null>(null);
+  const [roleBusy, setRoleBusy] = useState(false);
+  const [roleError, setRoleError] = useState("");
   const login = kind === "login",
     staff = kind === "staff-signup";
+
+  async function chooseRole(chosen: string) {
+    setRoleBusy(true);
+    setRoleError("");
+    try {
+      const res = await api<Session>("auth/select-role/", "POST", {
+        role: chosen,
+      });
+      await refresh();
+      const user = res.user;
+      href(
+        user?.role === "superadmin"
+          ? "/accounts/superadmin/"
+          : user?.role === "requester"
+            ? "/requester/"
+            : "/",
+      );
+    } catch (e) {
+      setRoleError((e as Error).message);
+    } finally {
+      setRoleBusy(false);
+    }
+  }
+
   return (
     <div className="narrow login">
       <p className="eyebrow">
-        {login
-          ? "WELCOME TO YOUR WORKSPACE"
-          : staff
-            ? "IIT BHILAI / STAFF ACCESS"
-            : "IIT BHILAI / REQUESTER ACCESS"}
+        {rolePrompt
+          ? "SELECT WORKSPACE"
+          : login
+            ? "WELCOME TO YOUR WORKSPACE"
+            : staff
+              ? "IIT BHILAI / STAFF ACCESS"
+              : "IIT BHILAI / REQUESTER ACCESS"}
       </p>
       <h1>
-        {login
-          ? "Sign in"
-          : staff
-            ? "Request a staff account"
-            : "Create a requester account"}
+        {rolePrompt
+          ? `Continue as…`
+          : login
+            ? "Sign in"
+            : staff
+              ? "Request a staff account"
+              : "Create a requester account"}
       </h1>
       <p className="muted">
-        {login
-          ? "Access your lab inventory, requests, and records."
-          : staff
-            ? "Enter your details below. A superadmin will review your request before you can sign in."
-            : "Select Course → Branch → Specialization, then register to request in-stock lab items. Your account is active immediately; no approval is needed."}
-      </p>
-      <DynamicForm
-        kind={kind}
-        endpoint={
-          login
-            ? "auth/login/"
-            : `auth/signup/${staff ? "staff" : "requester"}/`
-        }
-        submit={
-          login
-            ? "Sign in to workspace"
+        {rolePrompt
+          ? `Welcome, ${rolePrompt.user_name}. Your account has both staff and requester access — choose which workspace to open.`
+          : login
+            ? "Access your lab inventory, requests, and records."
             : staff
-              ? "Submit for approval"
-              : "Create account & continue"
-        }
-        onSuccess={(result) => {
-          if (staff) href("/accounts/signup/submitted/");
-          else {
-            const user = (result as Session).user;
+              ? "Enter your details below. A superadmin will review your request before you can sign in."
+              : "Select Course → Branch → Specialization, then register to request in-stock lab items. Your account is active immediately; no approval is needed."}
+      </p>
+      {rolePrompt ? (
+        <div className="role-picker">
+          <ErrorBox message={roleError} />
+          {rolePrompt.available_roles.includes("superadmin") && (
+            <button
+              type="button"
+              className="role-choice-btn"
+              disabled={roleBusy}
+              onClick={() => void chooseRole("superadmin")}
+            >
+              <Icon name="admin" />
+              <span>
+                <b>Superadmin / Staff</b>
+                <small>Manage inventory, users, departments, and approvals</small>
+              </span>
+            </button>
+          )}
+          {rolePrompt.available_roles.includes("staff") && (
+            <button
+              type="button"
+              className="role-choice-btn"
+              disabled={roleBusy}
+              onClick={() => void chooseRole("staff")}
+            >
+              <Icon name="admin" />
+              <span>
+                <b>Lab Staff</b>
+                <small>Receive, issue, return stock and handle requests</small>
+              </span>
+            </button>
+          )}
+          {rolePrompt.available_roles.includes("requester") && (
+            <button
+              type="button"
+              className="role-choice-btn"
+              disabled={roleBusy}
+              onClick={() => void chooseRole("requester")}
+            >
+              <Icon name="requests" />
+              <span>
+                <b>Requester</b>
+                <small>Browse available lab items and submit requests</small>
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="secondary"
+            disabled={roleBusy}
+            onClick={() => {
+              setRolePrompt(null);
+              setRoleError("");
+            }}
+          >
+            Use a different account
+          </button>
+        </div>
+      ) : (
+        <DynamicForm
+          kind={kind}
+          endpoint={
+            login
+              ? "auth/login/"
+              : `auth/signup/${staff ? "staff" : "requester"}/`
+          }
+          submit={
+            login
+              ? "Sign in to workspace"
+              : staff
+                ? "Submit for approval"
+                : "Create account & continue"
+          }
+          onSuccess={(result) => {
+            if (staff) {
+              href("/accounts/signup/submitted/");
+              return;
+            }
+            const rObj = result as Session & {
+              requires_role_selection?: boolean;
+              available_roles?: string[];
+              user_name?: string;
+            };
+            if (rObj.requires_role_selection && rObj.available_roles?.length) {
+              setRolePrompt({
+                available_roles: rObj.available_roles,
+                user_name: rObj.user_name || "User",
+              });
+              return;
+            }
+            const user = rObj.user;
             href(
               user?.role === "superadmin"
                 ? "/accounts/superadmin/"
@@ -4615,9 +5879,9 @@ function AuthScreen({
                   ? "/requester/"
                   : "/",
             );
-          }
-        }}
-      />
+          }}
+        />
+      )}
       {login ? (
         <>
           <div className="auth-divider">
@@ -4864,7 +6128,12 @@ function AuthLayout({ children }: { children: ReactNode }) {
           </div>
         </div>
         <div className="auth-hero-footer">
-          <span className="status-dot" /> Indian Institute of Technology Bhilai
+          <img
+            className="auth-institute-logo"
+            src="/static/portal/iit-bhilai-logo.png"
+            alt="IIT Bhilai logo"
+          />
+          <span>Indian Institute of Technology Bhilai</span>
         </div>
       </aside>
       <div className="auth-content">
@@ -5192,6 +6461,31 @@ function App() {
           <div className="workspace-label">
             <span className="status-dot" /> {role} workspace
           </div>
+          {user.dual_role && (
+            <button
+              type="button"
+              className="secondary switch-role-btn"
+              onClick={async () => {
+                const target =
+                  user.role === "requester"
+                    ? user.available_roles?.includes("superadmin")
+                      ? "superadmin"
+                      : "staff"
+                    : "requester";
+                await api("auth/switch-role/", "POST", { role: target });
+                await refresh();
+                href(
+                  target === "requester"
+                    ? "/requester/"
+                    : target === "superadmin"
+                      ? "/accounts/superadmin/"
+                      : "/",
+                );
+              }}
+            >
+              Switch to {user.role === "requester" ? "Staff" : "Requester"}
+            </button>
+          )}
           <form
             onSubmit={(e) => {
               e.preventDefault();

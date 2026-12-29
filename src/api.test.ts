@@ -1,3 +1,4 @@
+import { isInstituteEmail } from "./api";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   addScan,
@@ -128,6 +129,7 @@ describe("receive stock item type selection", () => {
   ];
   const defaults = {
     category: "",
+    sub_category: "",
     stock_type: "reusable",
     unit: "pcs",
     location: "Lab store",
@@ -135,6 +137,7 @@ describe("receive stock item type selection", () => {
   it("applies matching department component defaults when an existing item type is selected", () => {
     expect(resolveReceiveSelection("Keyboard", "1", existing, defaults)).toEqual({
       category: "4",
+      sub_category: "",
       stock_type: "reusable",
       unit: "units",
       location: "Shelf B",
@@ -176,4 +179,14 @@ describe("mobile web-scan barcode merging", () => {
     expect(third.codes).toBe("TYP-000001 x 2\nTYP-000002 x 1");
     expect(third.grandTotal).toBe(3);
   });
+});
+
+it("validates @iitbhilai.ac.in email addresses strictly", () => {
+  expect(isInstituteEmail("abhigyats@iitbhilai.ac.in")).toBe(true);
+  expect(isInstituteEmail(" ABHIGYATS@IITBHILAI.AC.IN ")).toBe(true);
+  expect(isInstituteEmail("user@gmail.com")).toBe(false);
+  expect(isInstituteEmail("user@fakeiitbhilai.ac.in")).toBe(false);
+  expect(isInstituteEmail("user@sub.iitbhilai.ac.in")).toBe(false);
+  expect(isInstituteEmail("@iitbhilai.ac.in")).toBe(false);
+  expect(isInstituteEmail("abhigyats")).toBe(false);
 });

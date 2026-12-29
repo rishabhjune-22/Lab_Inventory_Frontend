@@ -10,6 +10,10 @@ export interface User {
   department_code: string;
   roll: string;
   can_reports?: boolean;
+  available_roles?: string[];
+  dual_role?: boolean;
+  has_staff?: boolean;
+  has_requester?: boolean;
 }
 export interface Session {
   user: User | null;
@@ -37,12 +41,24 @@ export interface ItemTypeOption {
   barcode: string;
   stock_type?: string;
   stock_type_display?: string;
+  primary_image?: string;
+  image_count?: number;
+}
+export interface ItemImage {
+  id: number;
+  item_type_id: number;
+  url: string;
+  label: string;
+  sort_order: number;
+  created_at: string;
+  uploaded_by: string;
 }
 export interface ExistingComponentDefaults {
   item_type_id: number;
   name: string;
   department: string;
   category: string;
+  sub_category?: string;
   stock_type: string;
   unit: string;
   location: string;
@@ -57,6 +73,12 @@ export interface Options {
     course_id: number;
     academic_branch_id: number;
   }[];
+  sub_categories?: {
+    id: number;
+    category_id: number;
+    name: string;
+    code: string;
+  }[];
 }
 export interface Stock {
   id: number;
@@ -68,6 +90,8 @@ export interface Stock {
   department_title: string;
   stock_type_display: string;
   category: string;
+  sub_category?: string;
+  sub_category_id?: number | null;
   available: number;
   blocked: number;
   unit: string;
@@ -76,6 +100,9 @@ export interface Stock {
   minimum_stock_level: number;
   description: string;
   stock_label: string;
+  item_type_id?: number | null;
+  primary_image?: string;
+  image_count?: number;
 }
 export interface Borrowing {
   id: number;
@@ -112,6 +139,7 @@ export interface Event {
   details: string;
 }
 export interface Detail extends Stock {
+  images?: ItemImage[];
   borrowings: Borrowing[];
   events: Event[];
 }
@@ -183,6 +211,7 @@ export interface Staff {
   active: boolean;
   superuser: boolean;
   has_reports?: boolean;
+  has_requester?: boolean;
   department_title: string;
   reviewed_by: string;
   review_notes: string;
@@ -244,6 +273,14 @@ export interface CatalogOverview {
   item_types?: ItemTypeOption[];
   archived_item_types?: (ItemTypeOption & { deleted_at: string | null })[];
   categories: { id: number; code: string; name: string; description: string }[];
+  sub_categories?: {
+    id: number;
+    category_id: number;
+    category_name: string;
+    code: string;
+    name: string;
+    description: string;
+  }[];
   recipients: Page<{
     id: number;
     identifier: string;
@@ -307,6 +344,7 @@ export interface RequesterRow {
   specialization: string;
   specialization_id: number | null;
   active: boolean;
+  has_staff?: boolean;
   created_at: string;
 }
 export interface RequesterPage extends Page<RequesterRow> {
@@ -337,6 +375,7 @@ export interface ReportRow {
   component_name: string;
   barcode: string;
   category: string;
+  sub_category?: string;
   department: string;
   department_code: string;
   stock_type: "reusable" | "consumable";
@@ -380,6 +419,15 @@ export interface ReportsResponse extends Page<ReportRow> {
     selected_department: string;
     departments: { id: number; code: string; name: string }[];
     categories: { id: number; name: string; code: string }[];
+    sub_categories?: { id: number; category_id: number; name: string; code: string }[];
     courses: string[];
   };
+}
+export interface SearchSuggestion {
+  kind: string;
+  kind_label: string;
+  value: string;
+  label: string;
+  sub: string;
+  href: string;
 }
