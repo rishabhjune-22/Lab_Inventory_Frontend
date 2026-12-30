@@ -1,5 +1,6 @@
 import React, {
   useEffect,
+  useMemo,
   useRef,
   useState,
   createContext,
@@ -40,6 +41,7 @@ import type {
   CatalogRow,
   CatalogOverview,
   AuditLogPage,
+  ActiveSessionsPage,
   RequesterPage,
   IssueRequesterOption,
   RequesterDetail,
@@ -243,42 +245,217 @@ function Heading({
   );
 }
 
+const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
+
+type SortOption = { value: string; label: string };
+
+function TableControls({
+  sort,
+  order,
+  pageSize,
+  options,
+  onSort,
+  onOrder,
+  onPageSize,
+}: {
+  sort: string;
+  order: "asc" | "desc";
+  pageSize: number;
+  options: SortOption[];
+  onSort: (v: string) => void;
+  onOrder: (o: "asc" | "desc") => void;
+  onPageSize: (n: number) => void;
+}) {
+  return (
+    <div className="table-controls">
+      <label>
+        Sort by
+        <select
+          aria-label="Sort by"
+          value={sort}
+          onChange={(e) => onSort(e.target.value)}
+        >
+          {options.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <button
+        type="button"
+        className="secondary sort-dir-btn"
+        aria-label={`Sort direction: ${order === "asc" ? "Ascending" : "Descending"}`}
+        onClick={() => onOrder(order === "asc" ? "desc" : "asc")}
+      >
+        {order === "asc" ? "↑ Asc" : "↓ Desc"}
+      </button>
+      <label>
+        Rows
+        <select
+          aria-label="Rows per page"
+          className="page-size-select"
+          value={pageSize}
+          onChange={(e) => onPageSize(Number(e.target.value))}
+        >
+          {PAGE_SIZE_OPTIONS.map((n) => (
+            <option key={n} value={n}>
+              {n}
+            </option>
+          ))}
+        </select>
+      </label>
+    </div>
+  );
+}
+
 function Pager({
   data,
   onPage,
+  pageSize,
+  onPageSize,
 }: {
-  data: { page: number; pages: number; count: number };
+  data: { page: number; pages: number; count: number; page_size?: number };
   onPage: (n: number) => void;
+  pageSize?: number;
+  onPageSize?: (n: number) => void;
 }) {
-  if (data.pages <= 1) return null;
+  if (!data.count) return null;
+  const effSize = pageSize || data.page_size || 10;
+  const start = (data.page - 1) * effSize + 1;
+  const end = Math.min(data.count, data.page * effSize);
   return (
     <div className="pagination">
-      {data.page > 1 && (
-        <a
-          href={`?page=${data.page - 1}`}
-          onClick={(e) => {
-            e.preventDefault();
-            onPage(data.page - 1);
-          }}
-        >
-          ← Previous
-        </a>
-      )}
-      <span>
-        Page {data.page} of {data.pages}
-      </span>
-      {data.page < data.pages && (
-        <a
-          href={`?page=${data.page + 1}`}
-          onClick={(e) => {
-            e.preventDefault();
-            onPage(data.page + 1);
-          }}
-        >
-          Next →
-        </a>
+      <div className="pagination-left">
+        <span className="pagination-range">
+          Showing {start}–{end} of {data.count}
+        </span>
+        {onPageSize && (
+          <label className="pagination-size">
+            Rows per page
+            <select
+              className="page-size-select"
+              value={effSize}
+              onChange={(e) => onPageSize(Number(e.target.value))}
+            >
+              {PAGE_SIZE_OPTIONS.map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
+      {data.pages > 1 && (
+        <div className="pagination-right">
+          {data.page > 1 && (
+            <a
+              href={`?page=${data.page - 1}`}
+              onClick={(e) => {
+                e.preventDefault();
+                onPage(data.page - 1);
+              }}
+            >
+              ← Previous
+            </a>
+          )}
+          <span>
+            Page {data.page} of {data.pages}
+          </span>
+          {data.page < data.pages && (
+            <a
+              href={`?page=${data.page + 1}`}
+              onClick={(e) => {
+                e.preventDefault();
+                onPage(data.page + 1);
+              }}
+            >
+              Next →
+            </a>
+          )}
+        </div>
       )}
     </div>
+  );
+}
+
+function ClientPaged<T>({
+  items,
+  sortOptions,
+  defaultSort,
+  defaultOrder = "asc",
+  defaultSize = 10,
+  children,
+}: {
+  items: T[];
+  sortOptions: { value: string; label: string; get: (item: T) => string | number }[];
+  defaultSort: string;
+  defaultOrder?: "asc" | "desc";
+  defaultSize?: number;
+  children: (slice: T[]) => ReactNode;
+}) {
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(defaultSize);
+  const [sort, setSort] = useState(defaultSort);
+  const [order, setOrder] = useState<"asc" | "desc">(defaultOrder);
+
+  const sorted = useMemo(() => {
+    const opt = sortOptions.find((o) => o.value === sort) || sortOptions[0];
+    if (!opt) return items;
+    const copy = [...items];
+    copy.sort((a, b) => {
+      const av = opt.get(a);
+      const bv = opt.get(b);
+      let cmp = 0;
+      if (typeof av === "number" && typeof bv === "number") cmp = av - bv;
+      else
+        cmp = String(av ?? "").localeCompare(String(bv ?? ""), undefined, {
+          numeric: true,
+          sensitivity: "base",
+        });
+      return order === "desc" ? -cmp : cmp;
+    });
+    return copy;
+  }, [items, sort, order, sortOptions]);
+
+  const pages = Math.max(1, Math.ceil(sorted.length / pageSize));
+  const curPage = Math.min(page, pages);
+  const slice = sorted.slice((curPage - 1) * pageSize, curPage * pageSize);
+
+  return (
+    <>
+      {items.length > 0 && (
+        <TableControls
+          sort={sort}
+          order={order}
+          pageSize={pageSize}
+          options={sortOptions}
+          onSort={(v) => {
+            setSort(v);
+            setPage(1);
+          }}
+          onOrder={(o) => {
+            setOrder(o);
+            setPage(1);
+          }}
+          onPageSize={(n) => {
+            setPageSize(n);
+            setPage(1);
+          }}
+        />
+      )}
+      {children(slice)}
+      <Pager
+        data={{ page: curPage, pages, count: sorted.length, page_size: pageSize }}
+        pageSize={pageSize}
+        onPage={setPage}
+        onPageSize={(n) => {
+          setPageSize(n);
+          setPage(1);
+        }}
+      />
+    </>
   );
 }
 
@@ -1239,7 +1416,7 @@ function DynamicForm({
                       value={String(value)}
                       placeholder={
                         kind === "login" && f.name === "username"
-                          ? "abhigyats or abhigyats@iitbhilai.ac.in"
+                          ? ""
                           : f.type === "email" &&
                               [
                                 "staff-signup",
@@ -1249,7 +1426,7 @@ function DynamicForm({
                                 "assignment",
                                 "recipient",
                               ].includes(kind)
-                            ? "abhigyats@iitbhilai.ac.in"
+                            ? ""
                             : undefined
                       }
                       pattern={
@@ -1344,9 +1521,12 @@ function InventoryScreen({ requester = false }: { requester?: boolean }) {
     [department, setDept] = useState(
       new URLSearchParams(location.search).get("department") || "",
     ),
-    [p, setP] = useState(1);
+    [p, setP] = useState(1),
+    [pageSize, setPageSize] = useState(10),
+    [sort, setSort] = useState("name"),
+    [order, setOrder] = useState<"asc" | "desc">("asc");
   const r = useResource<Inventory>(
-      `inventory/?q=${encodeURIComponent(q)}&department=${department}&page=${p}`,
+      `inventory/?q=${encodeURIComponent(q)}&department=${department}&page=${p}&page_size=${pageSize}&sort=${sort}&order=${order}`,
     ),
     o = useResource<Options>("options/");
   return (
@@ -1385,6 +1565,24 @@ function InventoryScreen({ requester = false }: { requester?: boolean }) {
               {r.data?.count || 0} item{r.data?.count !== 1 ? "s" : ""}
             </span>
           </div>
+          <TableControls
+            sort={sort}
+            order={order}
+            pageSize={pageSize}
+            options={[
+              { value: "name", label: "Name" },
+              { value: "barcode", label: "Barcode" },
+              { value: "department", label: "Department" },
+              { value: "category", label: "Category" },
+              { value: "sub_category", label: "Sub category" },
+              { value: "available", label: "Available" },
+              { value: "location", label: "Location" },
+              { value: "stock_type", label: "Stock type" },
+            ]}
+            onSort={(v) => { setSort(v); setP(1); }}
+            onOrder={(v) => { setOrder(v); setP(1); }}
+            onPageSize={(n) => { setPageSize(n); setP(1); }}
+          />
           <ErrorBox message={r.error} />
           {r.data ? (
             <>
@@ -1401,7 +1599,7 @@ function InventoryScreen({ requester = false }: { requester?: boolean }) {
                   </div>
                 )}
               </section>
-              <Pager data={r.data} onPage={setP} />
+              <Pager data={r.data} pageSize={pageSize} onPage={setP} onPageSize={(n) => { setPageSize(n); setP(1); }} />
             </>
           ) : (
             !r.error && <Loading />
@@ -1470,6 +1668,24 @@ function InventoryScreen({ requester = false }: { requester?: boolean }) {
                 ))}
               </select>
             </Search>
+            <TableControls
+              sort={sort}
+              order={order}
+              pageSize={pageSize}
+              options={[
+              { value: "name", label: "Name" },
+              { value: "barcode", label: "Barcode" },
+              { value: "department", label: "Department" },
+              { value: "category", label: "Category" },
+              { value: "sub_category", label: "Sub category" },
+              { value: "available", label: "Available" },
+              { value: "location", label: "Location" },
+              { value: "stock_type", label: "Stock type" },
+            ]}
+              onSort={(v) => { setSort(v); setP(1); }}
+              onOrder={(v) => { setOrder(v); setP(1); }}
+              onPageSize={(n) => { setPageSize(n); setP(1); }}
+            />
             <ErrorBox message={r.error} />
             {r.data ? (
               <>
@@ -1537,7 +1753,7 @@ function InventoryScreen({ requester = false }: { requester?: boolean }) {
                     </tbody>
                   </table>
                 </div>
-                <Pager data={r.data} onPage={setP} />
+                <Pager data={r.data} pageSize={pageSize} onPage={setP} onPageSize={(n) => { setPageSize(n); setP(1); }} />
               </>
             ) : (
               !r.error && <Loading />
@@ -1764,9 +1980,12 @@ function HistoryScreen() {
   const [q, setQ] = useState(
       new URLSearchParams(location.search).get("q") || "",
     ),
-    [p, setP] = useState(1);
+    [p, setP] = useState(1),
+    [pageSize, setPageSize] = useState(10),
+    [sort, setSort] = useState("date"),
+    [order, setOrder] = useState<"asc" | "desc">("desc");
   const r = useResource<Page<Event>>(
-    `history/?q=${encodeURIComponent(q)}&page=${p}`,
+    `history/?q=${encodeURIComponent(q)}&page=${p}&page_size=${pageSize}&sort=${sort}&order=${order}`,
   );
   return (
     <>
@@ -1790,14 +2009,76 @@ function HistoryScreen() {
         <ErrorBox message={r.error} />
         {r.data ? (
           <>
+            <TableControls
+              sort={sort}
+              order={order}
+              pageSize={pageSize}
+              options={[
+                { value: "date", label: "Date" },
+                { value: "component", label: "Component" },
+                { value: "action", label: "Action" },
+                { value: "roll", label: "Roll / ID" },
+                { value: "quantity", label: "Quantity" },
+                { value: "staff", label: "Staff" },
+              ]}
+              onSort={(v) => { setSort(v); setP(1); }}
+              onOrder={(v) => { setOrder(v); setP(1); }}
+              onPageSize={(n) => { setPageSize(n); setP(1); }}
+            />
             <Events events={r.data.results} />
-            <Pager data={r.data} onPage={setP} />
+            <Pager data={r.data} pageSize={pageSize} onPage={setP} onPageSize={(n) => { setPageSize(n); setP(1); }} />
           </>
         ) : (
           !r.error && <Loading />
         )}
       </section>
     </>
+  );
+}
+
+
+function SendReminderButton({
+  borrowingId,
+  label = "Send reminder",
+}: {
+  borrowingId: number;
+  label?: string;
+}) {
+  const { notice } = useContext(Auth);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const k = useRef(token());
+
+  async function send() {
+    setBusy(true);
+    setErr("");
+    try {
+      const res = await api<{ detail: string }>(
+        `borrowings/${borrowingId}/send-reminder/`,
+        "POST",
+        { token: k.current },
+      );
+      k.current = token();
+      notice(res.detail || "Return reminder email sent.");
+    } catch (e) {
+      const msg = (e as Error).message;
+      setErr(msg);
+      notice(msg);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      className="secondary small-action"
+      disabled={busy}
+      title={err || "Email a return reminder to this borrower"}
+      onClick={() => void send()}
+    >
+      {busy ? "Sending…" : label}
+    </button>
   );
 }
 
@@ -1854,15 +2135,18 @@ function Borrowings({
                 </td>
                 <td>{b.outstanding}</td>
                 <td>
-                  <a
-                    href={`?borrowing_id=${b.id}`}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      onSelect(b);
-                    }}
-                  >
-                    Record return
-                  </a>
+                  <div className="catalog-actions">
+                    <a
+                      href={`?borrowing_id=${b.id}`}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        onSelect(b);
+                      }}
+                    >
+                      Record return
+                    </a>
+                    {!b.closed_at && <SendReminderButton borrowingId={b.id} />}
+                  </div>
                 </td>
               </tr>
             ) : (
@@ -1882,9 +2166,12 @@ function Borrowings({
                   {b.closed_at ? (
                     "Closed"
                   ) : (
-                    <Link to={`/return/?borrowing_id=${b.id}`}>
-                      Accept return
-                    </Link>
+                    <div className="catalog-actions">
+                      <Link to={`/return/?borrowing_id=${b.id}`}>
+                        Accept return
+                      </Link>
+                      <SendReminderButton borrowingId={b.id} />
+                    </div>
                   )}
                 </td>
               </tr>
@@ -2378,7 +2665,12 @@ function ReturnScreen() {
     [filter, setFilter] = useState(""),
     [p, setP] = useState(1),
     [selected, setSelected] = useState<Borrowing | null>(null);
-  const r = useResource<Page<Borrowing>>(`borrowings/?${filter}&page=${p}`);
+  const [pageSize, setPageSize] = useState(10),
+    [sort, setSort] = useState("issued_at"),
+    [order, setOrder] = useState<"asc" | "desc">("desc");
+  const r = useResource<Page<Borrowing>>(
+    `borrowings/?${filter}&page=${p}&page_size=${pageSize}&sort=${sort}&order=${order}`,
+  );
   useEffect(() => {
     const id = new URLSearchParams(location.search).get("borrowing_id");
     if (id && /^\d+$/.test(id))
@@ -2435,8 +2727,24 @@ function ReturnScreen() {
         <ErrorBox message={r.error} />
         {r.data ? (
           <>
+            <TableControls
+              sort={sort}
+              order={order}
+              pageSize={pageSize}
+              options={[
+                { value: "issued_at", label: "Issued date" },
+                { value: "due_date", label: "Due date" },
+                { value: "component", label: "Component" },
+                { value: "roll", label: "Roll / ID" },
+                { value: "quantity", label: "Quantity" },
+                { value: "department", label: "Department" },
+              ]}
+              onSort={(v) => { setSort(v); setP(1); }}
+              onOrder={(v) => { setOrder(v); setP(1); }}
+              onPageSize={(n) => { setPageSize(n); setP(1); }}
+            />
             <Borrowings loans={r.data.results} onSelect={setSelected} />
-            <Pager data={r.data} onPage={setP} />
+            <Pager data={r.data} pageSize={pageSize} onPage={setP} onPageSize={(n) => { setPageSize(n); setP(1); }} />
           </>
         ) : (
           !r.error && <Loading />
@@ -2948,10 +3256,13 @@ function RequestsScreen() {
   const [status, setStatus] = useState(staff ? "pending" : "all"),
     [q, setQ] = useState(""),
     [p, setP] = useState(1),
+    [pageSize, setPageSize] = useState(10),
+    [sort, setSort] = useState("date"),
+    [order, setOrder] = useState<"asc" | "desc">("desc"),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const r = useResource<Page<Requisition> & { pending_count?: number }>(
-    `requests/?status=${status}&q=${encodeURIComponent(q)}&page=${p}`,
+    `requests/?status=${status}&q=${encodeURIComponent(q)}&page=${p}&page_size=${pageSize}&sort=${sort}&order=${order}`,
   );
   const allKey = useRef(token());
   async function cancelAll() {
@@ -3055,7 +3366,22 @@ function RequestsScreen() {
                 : "No requests yet. Select an in-stock item to get started."}
             </section>
           )}
-          <Pager data={r.data} onPage={setP} />
+          <TableControls
+            sort={sort}
+            order={order}
+            pageSize={pageSize}
+            options={[
+              { value: "date", label: "Date" },
+              { value: "status", label: "Status" },
+              { value: "requester", label: "Requester" },
+              { value: "roll", label: "Roll / ID" },
+              { value: "department", label: "Department" },
+            ]}
+            onSort={(v) => { setSort(v); setP(1); }}
+            onOrder={(v) => { setOrder(v); setP(1); }}
+            onPageSize={(n) => { setPageSize(n); setP(1); }}
+          />
+          <Pager data={r.data} pageSize={pageSize} onPage={setP} onPageSize={(n) => { setPageSize(n); setP(1); }} />
         </>
       ) : (
         !r.error && <Loading />
@@ -3390,48 +3716,62 @@ function AcademicSections({ data, onReload }: { data: CatalogOverview; onReload:
               + Add {group.kind}
             </Link>
           </div>
-          <div className="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  {group.heads.map((h, i) => (
-                    <th key={i}>{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {group.rows.map((row) => (
-                  <tr key={row.id}>
-                    {row.cells.map((value, i) => (
-                      <td key={i}>{value}</td>
+          <ClientPaged
+            items={group.rows}
+            defaultSort="col0"
+            sortOptions={group.heads
+              .filter(Boolean)
+              .map((h, i) => ({
+                value: `col${i}`,
+                label: h,
+                get: (row: { id: number; cells: string[] }) => row.cells[i] || "",
+              }))}
+          >
+            {(slice) => (
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      {group.heads.map((h, i) => (
+                        <th key={i}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {slice.map((row) => (
+                      <tr key={row.id}>
+                        {row.cells.map((value, i) => (
+                          <td key={i}>{value}</td>
+                        ))}
+                        <td>
+                          <div className="catalog-actions">
+                            <Link
+                              to={`/accounts/superadmin/education/${group.kind}/${row.id}/`}
+                            >
+                              Edit
+                            </Link>
+                            <SoftDeleteAction
+                              kind={group.kind as "course" | "branch" | "specialization"}
+                              id={row.id}
+                              label={String(row.cells[group.kind === "specialization" ? 1 : 0])}
+                              onDone={onReload}
+                            />
+                          </div>
+                        </td>
+                      </tr>
                     ))}
-                    <td>
-                      <div className="catalog-actions">
-                        <Link
-                          to={`/accounts/superadmin/education/${group.kind}/${row.id}/`}
-                        >
-                          Edit
-                        </Link>
-                        <SoftDeleteAction
-                          kind={group.kind as "course" | "branch" | "specialization"}
-                          id={row.id}
-                          label={String(row.cells[group.kind === "specialization" ? 1 : 0])}
-                          onDone={onReload}
-                        />
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-                {!group.rows.length && (
-                  <tr>
-                    <td colSpan={group.heads.length} className="empty">
-                      {group.empty}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+                    {!group.rows.length && (
+                      <tr>
+                        <td colSpan={group.heads.length} className="empty">
+                          {group.empty}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </ClientPaged>
         </section>
       ))}
     </>
@@ -3584,9 +3924,12 @@ function CatalogScreen({ academic = false }: { academic?: boolean }) {
   const [q, setQ] = useState(
       new URLSearchParams(location.search).get("q") || "",
     ),
-    [p, setP] = useState(1);
+    [p, setP] = useState(1),
+    [recSize, setRecSize] = useState(10),
+    [recSort, setRecSort] = useState("identifier"),
+    [recOrder, setRecOrder] = useState<"asc" | "desc">("asc");
   const r = useResource<CatalogOverview>(
-    `catalog-overview/?q=${encodeURIComponent(q)}&page=${p}`,
+    `catalog-overview/?q=${encodeURIComponent(q)}&page=${p}&page_size=${recSize}&sort=${recSort}&order=${recOrder}`,
   );
   if (academic) return <AdminScreen />;
   return (
@@ -3608,6 +3951,20 @@ function CatalogScreen({ academic = false }: { academic?: boolean }) {
         <>
           <section className="panel spares">
             <h2>Components & stock alerts</h2>
+            <ClientPaged
+              items={r.data.summary}
+              defaultSort="name"
+              sortOptions={[
+                { value: "name", label: "Component", get: (c) => c.name },
+                { value: "department", label: "Department", get: (c) => c.department_code },
+                { value: "category", label: "Category", get: (c) => c.category || "" },
+                { value: "stock_type", label: "Stock type", get: (c) => c.stock_type_display || "" },
+                { value: "available", label: "Available", get: (c) => c.available },
+                { value: "issued", label: "On loan", get: (c) => c.issued },
+                { value: "blocked", label: "Unavailable", get: (c) => c.blocked },
+              ]}
+            >
+              {(summarySlice) => (
             <div className="table-scroll">
               <table>
                 <thead>
@@ -3626,7 +3983,7 @@ function CatalogScreen({ academic = false }: { academic?: boolean }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {r.data.summary.map((c) => (
+                  {summarySlice.map((c) => (
                     <tr key={c.id}>
                       <td>
                         {c.name}
@@ -3655,7 +4012,7 @@ function CatalogScreen({ academic = false }: { academic?: boolean }) {
                       </td>
                     </tr>
                   ))}
-                  {!r.data.summary.length && (
+                  {!summarySlice.length && (
                     <tr>
                       <td colSpan={7} className="empty">
                         No components registered.
@@ -3665,6 +4022,8 @@ function CatalogScreen({ academic = false }: { academic?: boolean }) {
                 </tbody>
               </table>
             </div>
+              )}
+            </ClientPaged>
           </section>
           <div className="catalog-grid">
             <section className="panel spares">
@@ -3676,27 +4035,40 @@ function CatalogScreen({ academic = false }: { academic?: boolean }) {
                   </Link>
                 )}
               </div>
-              {r.data.departments.map((d) => (
-                <div className="catalog-row" key={d.id}>
-                  <div>
-                    <b>
-                      {d.code} · {d.name}
-                    </b>
-                    <small>{d.description}</small>
-                  </div>
-                  {user?.role === "superadmin" && (
-                    <div className="catalog-actions">
-                      <Link to={`/catalog/department/${d.id}/`}>Edit</Link>
-                      <SoftDeleteAction
-                        kind="department"
-                        id={d.id}
-                        label={d.name}
-                        onDone={r.reload}
-                      />
-                    </div>
-                  )}
-                </div>
-              ))}
+              <ClientPaged
+                items={r.data.departments}
+                defaultSort="code"
+                sortOptions={[
+                  { value: "code", label: "Code", get: (d) => d.code },
+                  { value: "name", label: "Name", get: (d) => d.name },
+                ]}
+              >
+                {(deptSlice) => (
+                  <>
+                    {deptSlice.map((d) => (
+                      <div className="catalog-row" key={d.id}>
+                        <div>
+                          <b>
+                            {d.code} · {d.name}
+                          </b>
+                          <small>{d.description}</small>
+                        </div>
+                        {user?.role === "superadmin" && (
+                          <div className="catalog-actions">
+                            <Link to={`/catalog/department/${d.id}/`}>Edit</Link>
+                            <SoftDeleteAction
+                              kind="department"
+                              id={d.id}
+                              label={d.name}
+                              onDone={r.reload}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </>
+                )}
+              </ClientPaged>
               {!r.data.departments.length && (
                 <p className="muted">
                   Ask a superadmin to add your department before assigning
@@ -3736,17 +4108,30 @@ function CatalogScreen({ academic = false }: { academic?: boolean }) {
                 <h2>Categories</h2>
                 <Link to="/catalog/category/new/">+ Add category</Link>
               </div>
-              {r.data.categories.map((c) => (
-                <div className="catalog-row" key={c.id}>
-                  <div>
-                    <b>
-                      {c.name} · {c.code}
-                    </b>
-                    <small>{c.description}</small>
-                  </div>
-                  <Link to={`/catalog/category/${c.id}/`}>Edit</Link>
-                </div>
-              ))}
+              <ClientPaged
+                items={r.data.categories}
+                defaultSort="name"
+                sortOptions={[
+                  { value: "name", label: "Name", get: (c) => c.name },
+                  { value: "code", label: "Code", get: (c) => c.code },
+                ]}
+              >
+                {(catSlice) => (
+                  <>
+                    {catSlice.map((c) => (
+                      <div className="catalog-row" key={c.id}>
+                        <div>
+                          <b>
+                            {c.name} · {c.code}
+                          </b>
+                          <small>{c.description}</small>
+                        </div>
+                        <Link to={`/catalog/category/${c.id}/`}>Edit</Link>
+                      </div>
+                    ))}
+                  </>
+                )}
+              </ClientPaged>
               {!r.data.categories.length && (
                 <p className="muted">
                   Add categories such as Electronic Components or Computing
@@ -3757,25 +4142,39 @@ function CatalogScreen({ academic = false }: { academic?: boolean }) {
                 <h2>Sub categories</h2>
                 <Link to="/catalog/sub-category/new/">+ Add sub category</Link>
               </div>
-              {(r.data.sub_categories ?? []).map((s) => (
-                <div className="catalog-row" key={s.id}>
-                  <div>
-                    <b>
-                      {s.category_name} → {s.name} · {s.code}
-                    </b>
-                    <small>{s.description}</small>
-                  </div>
-                  <div className="catalog-actions">
-                    <Link to={`/catalog/sub-category/${s.id}/`}>Edit</Link>
-                    <SoftDeleteAction
-                      kind="sub-category"
-                      id={s.id}
-                      label={s.name}
-                      onDone={r.reload}
-                    />
-                  </div>
-                </div>
-              ))}
+              <ClientPaged
+                items={r.data.sub_categories ?? []}
+                defaultSort="name"
+                sortOptions={[
+                  { value: "name", label: "Sub category", get: (s) => s.name },
+                  { value: "category", label: "Category", get: (s) => s.category_name },
+                  { value: "code", label: "Code", get: (s) => s.code },
+                ]}
+              >
+                {(subSlice) => (
+                  <>
+                    {subSlice.map((s) => (
+                      <div className="catalog-row" key={s.id}>
+                        <div>
+                          <b>
+                            {s.category_name} → {s.name} · {s.code}
+                          </b>
+                          <small>{s.description}</small>
+                        </div>
+                        <div className="catalog-actions">
+                          <Link to={`/catalog/sub-category/${s.id}/`}>Edit</Link>
+                          <SoftDeleteAction
+                            kind="sub-category"
+                            id={s.id}
+                            label={s.name}
+                            onDone={r.reload}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </>
+                )}
+              </ClientPaged>
               {!(r.data.sub_categories ?? []).length && (
                 <p className="muted">
                   Optional sub categories help refine items (e.g. Department Consumables → Computer Peripherals).
@@ -3788,36 +4187,51 @@ function CatalogScreen({ academic = false }: { academic?: boolean }) {
               <h2>Item types</h2>
               <Link to="/catalog/item-type/new/">+ Add item type</Link>
             </div>
-            {(r.data.item_types ?? []).map((t) => (
-              <div className="catalog-row" key={t.id}>
-                <div className="item-cell">
-                  <img
-                    className="item-thumb"
-                    src={t.primary_image || PLACEHOLDER_IMAGE}
-                    alt={t.name}
-                  />
-                  <div>
-                    <b>
-                      <span className="mono">{t.barcode}</span> · {t.name}
-                    </b>
-                    <small>
-                      {t.stock_type_display || ""}
-                      {t.stock_type_display ? " · " : ""}
-                      {t.image_count || 0} photo{(t.image_count || 0) === 1 ? "" : "s"}
-                    </small>
-                  </div>
-                </div>
-                <div className="catalog-actions">
-                  <Link to={`/catalog/item-type/${t.id}/`}>Edit</Link>
-                  <SoftDeleteAction
-                    kind="item-type"
-                    id={t.id}
-                    label={t.name}
-                    onDone={r.reload}
-                  />
-                </div>
-              </div>
-            ))}
+            <ClientPaged
+              items={r.data.item_types ?? []}
+              defaultSort="name"
+              sortOptions={[
+                { value: "name", label: "Name", get: (t) => t.name },
+                { value: "barcode", label: "Barcode", get: (t) => t.barcode },
+                { value: "stock_type", label: "Stock type", get: (t) => t.stock_type_display || "" },
+                { value: "photos", label: "Photos", get: (t) => t.image_count || 0 },
+              ]}
+            >
+              {(typeSlice) => (
+                <>
+                  {typeSlice.map((t) => (
+                    <div className="catalog-row" key={t.id}>
+                      <div className="item-cell">
+                        <img
+                          className="item-thumb"
+                          src={t.primary_image || PLACEHOLDER_IMAGE}
+                          alt={t.name}
+                        />
+                        <div>
+                          <b>
+                            <span className="mono">{t.barcode}</span> · {t.name}
+                          </b>
+                          <small>
+                            {t.stock_type_display || ""}
+                            {t.stock_type_display ? " · " : ""}
+                            {t.image_count || 0} photo{(t.image_count || 0) === 1 ? "" : "s"}
+                          </small>
+                        </div>
+                      </div>
+                      <div className="catalog-actions">
+                        <Link to={`/catalog/item-type/${t.id}/`}>Edit</Link>
+                        <SoftDeleteAction
+                          kind="item-type"
+                          id={t.id}
+                          label={t.name}
+                          onDone={r.reload}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </>
+              )}
+            </ClientPaged>
             {!(r.data.item_types ?? []).length && (
               <p className="muted">
                 No item types registered yet. Add one here or via Receive stock.
@@ -3912,7 +4326,21 @@ function CatalogScreen({ academic = false }: { academic?: boolean }) {
                 </tbody>
               </table>
             </div>
-            <Pager data={r.data.recipients} onPage={setP} />
+            <TableControls
+              sort={recSort}
+              order={recOrder}
+              pageSize={recSize}
+              options={[
+                { value: "identifier", label: "Roll / ID" },
+                { value: "name", label: "Name" },
+                { value: "department", label: "Department" },
+                { value: "email", label: "Email" },
+              ]}
+              onSort={(v) => { setRecSort(v); setP(1); }}
+              onOrder={(v) => { setRecOrder(v); setP(1); }}
+              onPageSize={(n) => { setRecSize(n); setP(1); }}
+            />
+            <Pager data={r.data.recipients} pageSize={recSize} onPage={setP} onPageSize={(n) => { setRecSize(n); setP(1); }} />
           </section>
         </>
       ) : (
@@ -3998,6 +4426,324 @@ function CatalogEditor({ kind, id }: { kind: string; id?: string }) {
   );
 }
 
+
+
+function ResetPasswordModal({
+  userId,
+  name,
+  email,
+  onClose,
+}: {
+  userId: number;
+  name: string;
+  email: string;
+  onClose: () => void;
+}) {
+  const [mode, setMode] = useState<"random" | "custom">("random"),
+    [pw1, setPw1] = useState(""),
+    [pw2, setPw2] = useState(""),
+    [mustChange, setMustChange] = useState(true),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState(""),
+    [tempPassword, setTempPassword] = useState<string | null>(null),
+    [copied, setCopied] = useState(false),
+    [doneMsg, setDoneMsg] = useState("");
+  const k = useRef(token());
+  const { notice } = useContext(Auth);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+    if (mode === "custom") {
+      if (!pw1 || !pw2) {
+        setError("Enter and confirm the new password.");
+        return;
+      }
+      if (pw1 !== pw2) {
+        setError("Passwords do not match.");
+        return;
+      }
+    }
+    setBusy(true);
+    try {
+      const res = await api<{
+        detail: string;
+        temporary_password: string | null;
+        must_change_password: boolean;
+      }>(`users/${userId}/reset-password/`, "POST", {
+        token: k.current,
+        mode,
+        new_password: mode === "custom" ? pw1 : "",
+        must_change: mode === "random" ? true : mustChange,
+      });
+      if (res.temporary_password) {
+        setTempPassword(res.temporary_password);
+        setDoneMsg(res.detail);
+        notice("Temporary password generated. Previous sessions signed out.");
+      } else {
+        notice(res.detail || `Password updated for ${name}.`);
+        onClose();
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyTemp() {
+    if (!tempPassword) return;
+    try {
+      await navigator.clipboard.writeText(tempPassword);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <h3>Reset password</h3>
+        <p className="muted" style={{ fontSize: 12 }}>
+          Reset credentials for <b>{name}</b> ({email}). All active sessions for
+          this user will be signed out immediately.
+        </p>
+        <ErrorBox message={error} />
+        {tempPassword ? (
+          <div>
+            <p style={{ fontSize: 13, marginBottom: 6 }}>
+              <b>{doneMsg}</b>
+            </p>
+            <div className="temp-password-box">
+              <span>{tempPassword}</span>
+              <button type="button" className="secondary small-action" onClick={() => void copyTemp()}>
+                {copied ? "Copied!" : "Copy"}
+              </button>
+            </div>
+            <p className="muted" style={{ fontSize: 12 }}>
+              Share this temporary password securely with the user. It will not
+              be shown again. On their next sign-in they will be required to set
+              a new password before accessing the workspace.
+            </p>
+            <div className="catalog-actions" style={{ marginTop: 16 }}>
+              <button type="button" onClick={onClose}>
+                Done
+              </button>
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={submit}>
+            <div className="mode-toggle" role="radiogroup" aria-label="Password reset mode">
+              <label className={`mode-option ${mode === "random" ? "selected" : ""}`}>
+                <input
+                  type="radio"
+                  name="reset-mode"
+                  checked={mode === "random"}
+                  onChange={() => setMode("random")}
+                />
+                <span className="mode-option-body">
+                  <b>Generate random temporary password</b>
+                  <small>Creates a secure one-time password and requires the user to reset it on next sign-in.</small>
+                </span>
+              </label>
+              <label className={`mode-option ${mode === "custom" ? "selected" : ""}`}>
+                <input
+                  type="radio"
+                  name="reset-mode"
+                  checked={mode === "custom"}
+                  onChange={() => setMode("custom")}
+                />
+                <span className="mode-option-body">
+                  <b>Set a new password manually</b>
+                  <small>Choose a password directly, with an option to require a change on next sign-in.</small>
+                </span>
+              </label>
+            </div>
+            {mode === "custom" && (
+              <>
+                <p>
+                  <label>New password</label>
+                  <input
+                    type="password"
+                    required
+                    autoComplete="new-password"
+                    value={pw1}
+                    onChange={(e) => setPw1(e.target.value)}
+                  />
+                </p>
+                <p>
+                  <label>Confirm new password</label>
+                  <input
+                    type="password"
+                    required
+                    autoComplete="new-password"
+                    value={pw2}
+                    onChange={(e) => setPw2(e.target.value)}
+                  />
+                </p>
+                <p>
+                  <label className="checkbox-inline">
+                    <input
+                      type="checkbox"
+                      checked={mustChange}
+                      onChange={(e) => setMustChange(e.target.checked)}
+                    />
+                    Require user to change password on next login
+                  </label>
+                </p>
+              </>
+            )}
+            <div className="modal-actions">
+              <button type="submit" disabled={busy}>
+                {busy
+                  ? "Resetting…"
+                  : mode === "random"
+                    ? "Generate temp password"
+                    : "Save new password"}
+              </button>
+              <button type="button" className="secondary" onClick={onClose}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ForcePasswordChangeScreen({ user }: { user: User }) {
+  const { refresh, notice } = useContext(Auth);
+  const [pw1, setPw1] = useState(""),
+    [pw2, setPw2] = useState(""),
+    [show1, setShow1] = useState(false),
+    [show2, setShow2] = useState(false),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+
+  const mismatch = pw2.length > 0 && pw1 !== pw2;
+  const matched = pw2.length > 0 && pw1 === pw2;
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setError("");
+    if (pw1 !== pw2) {
+      setError("The new passwords do not match.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api("auth/change-password/", "POST", {
+        new_password1: pw1,
+        new_password2: pw2,
+      });
+      await refresh();
+      notice("Password updated successfully.");
+      href(
+        user.role === "superadmin"
+          ? "/accounts/superadmin/"
+          : user.role === "requester"
+            ? "/requester/"
+            : "/",
+      );
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function signOut() {
+    await api("auth/logout/", "POST", {});
+    await refresh();
+    href("/accounts/login/");
+  }
+
+  return (
+    <div className="narrow login">
+      <p className="eyebrow">SECURITY UPDATE REQUIRED</p>
+      <h1>Set a new password</h1>
+      <p className="muted">
+        Welcome, <b>{user.name}</b>. You signed in with a temporary password.
+        Please set a permanent password to access your workspace.
+      </p>
+      <section className="force-pw-card">
+        <div className="pw-rules">
+          Use at least 8 characters, avoid common passwords, and choose
+          something different from your temporary password.
+        </div>
+        <ErrorBox message={error} />
+        <form onSubmit={submit}>
+          <div className="force-pw-field">
+            <label htmlFor="force-pw1">New password</label>
+            <div className="pw-input-wrap">
+              <input
+                id="force-pw1"
+                type={show1 ? "text" : "password"}
+                required
+                autoFocus
+                autoComplete="new-password"
+                value={pw1}
+                onChange={(e) => setPw1(e.target.value)}
+              />
+              <button
+                type="button"
+                className="pw-toggle-btn"
+                aria-label={show1 ? "Hide new password" : "Show new password"}
+                onClick={() => setShow1((s) => !s)}
+              >
+                {show1 ? "Hide" : "Show"}
+              </button>
+            </div>
+          </div>
+          <div className="force-pw-field">
+            <label htmlFor="force-pw2">Confirm new password</label>
+            <div className="pw-input-wrap">
+              <input
+                id="force-pw2"
+                type={show2 ? "text" : "password"}
+                required
+                autoComplete="new-password"
+                value={pw2}
+                onChange={(e) => setPw2(e.target.value)}
+              />
+              <button
+                type="button"
+                className="pw-toggle-btn"
+                aria-label={show2 ? "Hide confirmation password" : "Show confirmation password"}
+                onClick={() => setShow2((s) => !s)}
+              >
+                {show2 ? "Hide" : "Show"}
+              </button>
+            </div>
+            {mismatch && <span className="pw-hint bad">Passwords do not match.</span>}
+            {matched && <span className="pw-hint ok">Passwords match.</span>}
+          </div>
+          <button
+            type="submit"
+            className="full-width"
+            style={{ marginTop: 18, minHeight: 44 }}
+            disabled={busy || mismatch}
+          >
+            {busy ? "Updating…" : "Update password & continue"}
+          </button>
+        </form>
+        <div className="force-pw-footer">
+          <span>Signed in as <b>{user.email || user.username}</b></span>
+          <button
+            type="button"
+            className="secondary small-action"
+            onClick={() => void signOut()}
+          >
+            Sign out
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
 
 function GrantRequesterModal({
   userId,
@@ -4220,12 +4966,16 @@ function AdminScreen() {
     ),
     [q, setQ] = useState(new URLSearchParams(location.search).get("q") || ""),
     [p, setP] = useState(1),
+    [pageSize, setPageSize] = useState(10),
+    [sort, setSort] = useState("requested_at"),
+    [order, setOrder] = useState<"asc" | "desc">("desc"),
     [notes, setNotes] = useState<Record<number, string>>({}),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
-    [grantReqTarget, setGrantReqTarget] = useState<{ userId: number; name: string } | null>(null);
+    [grantReqTarget, setGrantReqTarget] = useState<{ userId: number; name: string } | null>(null),
+    [resetPwTarget, setResetPwTarget] = useState<{ userId: number; name: string; email: string } | null>(null);
   const r = useResource<StaffPage>(
-      `staff/?status=${status}&q=${encodeURIComponent(q)}&page=${p}`,
+      `staff/?status=${status}&q=${encodeURIComponent(q)}&page=${p}&page_size=${pageSize}&sort=${sort}&order=${order}`,
     ),
     keys = useRef<Record<string, string>>({});
   const { notice } = useContext(Auth);
@@ -4285,6 +5035,9 @@ function AdminScreen() {
         </Link>
         <Link className="button secondary" to="/accounts/superadmin/requesters/">
           Requesters
+        </Link>
+        <Link className="button secondary" to="/accounts/superadmin/sessions/">
+          Active sessions
         </Link>
         <Link className="button secondary" to="/accounts/superadmin/audit-logs/">
           Audit logs
@@ -4560,6 +5313,18 @@ function AdminScreen() {
                                       Grant Requester
                                     </button>
                                   )}
+                                  {!a.superuser && (
+                                    <button
+                                      type="button"
+                                      className="secondary small-action"
+                                      disabled={busy}
+                                      onClick={() =>
+                                        setResetPwTarget({ userId: a.user_id, name: a.name, email: a.email })
+                                      }
+                                    >
+                                      Reset password
+                                    </button>
+                                  )}
                                 </div>
                               )}
                             </>
@@ -4593,7 +5358,23 @@ function AdminScreen() {
                 </tbody>
               </table>
             </div>
-            <Pager data={r.data} onPage={setP} />
+            <TableControls
+              sort={sort}
+              order={order}
+              pageSize={pageSize}
+              options={[
+                { value: "requested_at", label: "Requested date" },
+                { value: "name", label: "Name" },
+                { value: "email", label: "Email" },
+                { value: "department", label: "Department" },
+                { value: "designation", label: "Designation" },
+                { value: "status", label: "Status" },
+              ]}
+              onSort={(v) => { setSort(v); setP(1); }}
+              onOrder={(v) => { setOrder(v); setP(1); }}
+              onPageSize={(n) => { setPageSize(n); setP(1); }}
+            />
+            <Pager data={r.data} pageSize={pageSize} onPage={setP} onPageSize={(n) => { setPageSize(n); setP(1); }} />
           </>
         ) : (
           !r.error && <Loading />
@@ -4615,6 +5396,15 @@ function AdminScreen() {
                 + Create department
               </Link>
             </div>
+            <ClientPaged
+              items={overview.data.departments}
+              defaultSort="code"
+              sortOptions={[
+                { value: "code", label: "Code", get: (d) => d.code },
+                { value: "name", label: "Name", get: (d) => d.name },
+              ]}
+            >
+              {(dSlice) => (
             <div className="table-scroll">
               <table>
                 <thead>
@@ -4626,7 +5416,7 @@ function AdminScreen() {
                   </tr>
                 </thead>
                 <tbody>
-                  {overview.data.departments.map((d) => (
+                  {dSlice.map((d) => (
                     <tr key={d.id}>
                       <td className="mono">{d.code}</td>
                       <td>{d.name}</td>
@@ -4644,7 +5434,7 @@ function AdminScreen() {
                       </td>
                     </tr>
                   ))}
-                  {!overview.data.departments.length && (
+                  {!dSlice.length && (
                     <tr>
                       <td colSpan={4} className="empty">
                         Create the first department so staff can sign up.
@@ -4654,6 +5444,8 @@ function AdminScreen() {
                 </tbody>
               </table>
             </div>
+              )}
+            </ClientPaged>
             {!!overview.data.archived_departments?.length && (
               <details className="archived-details" style={{ padding: "0 23px 16px" }}>
                 <summary>
@@ -4680,6 +5472,14 @@ function AdminScreen() {
               </details>
             )}
           </section>
+          {resetPwTarget && (
+            <ResetPasswordModal
+              userId={resetPwTarget.userId}
+              name={resetPwTarget.name}
+              email={resetPwTarget.email}
+              onClose={() => setResetPwTarget(null)}
+            />
+          )}
           {grantReqTarget && (
             <GrantRequesterModal
               userId={grantReqTarget.userId}
@@ -4702,6 +5502,15 @@ function AdminScreen() {
                 + Add category
               </Link>
             </div>
+            <ClientPaged
+              items={overview.data.categories}
+              defaultSort="name"
+              sortOptions={[
+                { value: "name", label: "Name", get: (c) => c.name },
+                { value: "code", label: "Code", get: (c) => c.code },
+              ]}
+            >
+              {(cSlice) => (
             <div className="table-scroll">
               <table>
                 <thead>
@@ -4713,7 +5522,7 @@ function AdminScreen() {
                   </tr>
                 </thead>
                 <tbody>
-                  {overview.data.categories.map((c) => (
+                  {cSlice.map((c) => (
                     <tr key={c.id}>
                       <td>{c.code}</td>
                       <td>{c.name}</td>
@@ -4723,7 +5532,7 @@ function AdminScreen() {
                       </td>
                     </tr>
                   ))}
-                  {!overview.data.categories.length && (
+                  {!cSlice.length && (
                     <tr>
                       <td colSpan={4} className="empty">
                         No categories configured yet.
@@ -4733,6 +5542,8 @@ function AdminScreen() {
                 </tbody>
               </table>
             </div>
+              )}
+            </ClientPaged>
             <div className="heading" style={{ marginTop: 22, paddingTop: 18, borderTop: "1px solid var(--line)" }}>
               <div>
                 <h2>Sub categories (optional)</h2>
@@ -4744,6 +5555,16 @@ function AdminScreen() {
                 + Add sub category
               </Link>
             </div>
+            <ClientPaged
+              items={overview.data.sub_categories ?? []}
+              defaultSort="name"
+              sortOptions={[
+                { value: "name", label: "Sub category", get: (s) => s.name },
+                { value: "category", label: "Category", get: (s) => s.category_name },
+                { value: "code", label: "Code", get: (s) => s.code },
+              ]}
+            >
+              {(sSlice) => (
             <div className="table-scroll">
               <table>
                 <thead>
@@ -4756,7 +5577,7 @@ function AdminScreen() {
                   </tr>
                 </thead>
                 <tbody>
-                  {(overview.data.sub_categories ?? []).map((s) => (
+                  {sSlice.map((s) => (
                     <tr key={s.id}>
                       <td>{s.category_name}</td>
                       <td>{s.name}</td>
@@ -4775,7 +5596,7 @@ function AdminScreen() {
                       </td>
                     </tr>
                   ))}
-                  {!(overview.data.sub_categories ?? []).length && (
+                  {!sSlice.length && (
                     <tr>
                       <td colSpan={5} className="empty">
                         No sub categories configured yet.
@@ -4785,6 +5606,8 @@ function AdminScreen() {
                 </tbody>
               </table>
             </div>
+              )}
+            </ClientPaged>
           </section>
         </>
       )}
@@ -4795,6 +5618,16 @@ function AdminScreen() {
             Superadmins can access all departments. Other accounts need a
             department assignment before they can access inventory.
           </p>
+          <ClientPaged
+            items={r.data.unassigned}
+            defaultSort="name"
+            sortOptions={[
+              { value: "name", label: "Name", get: (u) => u.name },
+              { value: "username", label: "Username", get: (u) => u.username },
+              { value: "email", label: "Email", get: (u) => u.email || "" },
+            ]}
+          >
+            {(uSlice) => (
           <div className="table-scroll">
             <table>
               <thead>
@@ -4805,7 +5638,7 @@ function AdminScreen() {
                 </tr>
               </thead>
               <tbody>
-                {r.data.unassigned.map((u) => (
+                {uSlice.map((u) => (
                   <tr key={u.id}>
                     <td>
                       {u.name}
@@ -4815,13 +5648,24 @@ function AdminScreen() {
                     <td>
                       {u.superuser ? "Superadmin" : "Staff"}
                       {!u.active ? " · Inactive" : ""}
-                      {!u.superuser && u.active && (
-                        <small>
-                          <Link
-                            to={`/accounts/superadmin/staff/${u.id}/department/`}
+                      {!u.superuser && (
+                        <small style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 4 }}>
+                          {u.active && (
+                            <Link
+                              to={`/accounts/superadmin/staff/${u.id}/department/`}
+                            >
+                              Assign department
+                            </Link>
+                          )}
+                          <button
+                            type="button"
+                            className="secondary small-action"
+                            onClick={() =>
+                              setResetPwTarget({ userId: u.id, name: u.name, email: u.email || u.username })
+                            }
                           >
-                            Assign department
-                          </Link>
+                            Reset password
+                          </button>
                         </small>
                       )}
                     </td>
@@ -4830,6 +5674,8 @@ function AdminScreen() {
               </tbody>
             </table>
           </div>
+            )}
+          </ClientPaged>
         </section>
       )}
     </>
@@ -4841,11 +5687,15 @@ function RequestersScreen() {
   const [status, setStatus] = useState("all"),
     [q, setQ] = useState(""),
     [p, setP] = useState(1),
+    [pageSize, setPageSize] = useState(10),
+    [sort, setSort] = useState("created_at"),
+    [order, setOrder] = useState<"asc" | "desc">("desc"),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
-    [grantStaffTarget, setGrantStaffTarget] = useState<{ userId: number; name: string } | null>(null);
+    [grantStaffTarget, setGrantStaffTarget] = useState<{ userId: number; name: string } | null>(null),
+    [resetPwTarget, setResetPwTarget] = useState<{ userId: number; name: string; email: string } | null>(null);
   const r = useResource<RequesterPage>(
-    `requesters/?status=${status}&q=${encodeURIComponent(q)}&page=${p}`,
+    `requesters/?status=${status}&q=${encodeURIComponent(q)}&page=${p}&page_size=${pageSize}&sort=${sort}&order=${order}`,
   );
   const keys = useRef<Record<string, string>>({});
   const { notice } = useContext(Auth);
@@ -4888,6 +5738,14 @@ function RequestersScreen() {
           + Create requester
         </Link>
       </Heading>
+      {resetPwTarget && (
+        <ResetPasswordModal
+          userId={resetPwTarget.userId}
+          name={resetPwTarget.name}
+          email={resetPwTarget.email}
+          onClose={() => setResetPwTarget(null)}
+        />
+      )}
       {grantStaffTarget && (
         <GrantStaffModal
           userId={grantStaffTarget.userId}
@@ -5015,6 +5873,16 @@ function RequestersScreen() {
                             type="button"
                             className="secondary small-action"
                             disabled={busy}
+                            onClick={() =>
+                              setResetPwTarget({ userId: req.user_id, name: req.name, email: req.email })
+                            }
+                          >
+                            Reset password
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary small-action"
+                            disabled={busy}
                             onClick={() => toggleActive(req.id, !req.active)}
                           >
                             {req.active ? "Deactivate" : "Activate"}
@@ -5039,7 +5907,23 @@ function RequestersScreen() {
                 </tbody>
               </table>
             </div>
-            <Pager data={r.data} onPage={setP} />
+            <TableControls
+              sort={sort}
+              order={order}
+              pageSize={pageSize}
+              options={[
+                { value: "created_at", label: "Created date" },
+                { value: "name", label: "Name" },
+                { value: "roll_number", label: "Roll / ID" },
+                { value: "email", label: "Email" },
+                { value: "course", label: "Course" },
+                { value: "branch", label: "Branch" },
+              ]}
+              onSort={(v) => { setSort(v); setP(1); }}
+              onOrder={(v) => { setOrder(v); setP(1); }}
+              onPageSize={(n) => { setPageSize(n); setP(1); }}
+            />
+            <Pager data={r.data} pageSize={pageSize} onPage={setP} onPageSize={(n) => { setPageSize(n); setP(1); }} />
           </>
         ) : (
           <Loading />
@@ -5147,6 +6031,20 @@ function RequesterDetailScreen({ id }: { id: string }) {
           </section>
           <section className="panel spares">
             <h2>Recent borrowings</h2>
+            <ClientPaged
+              items={r.data.borrowings}
+              defaultSort="issued_at"
+              defaultOrder="desc"
+              sortOptions={[
+                { value: "issued_at", label: "Issued date", get: (b) => b.issued_at || "" },
+                { value: "item", label: "Component", get: (b) => b.item },
+                { value: "department", label: "Department", get: (b) => b.department_code || b.department },
+                { value: "quantity", label: "Qty", get: (b) => b.quantity },
+                { value: "outstanding", label: "Outstanding", get: (b) => b.outstanding },
+                { value: "due_date", label: "Due date", get: (b) => b.due_date || "" },
+              ]}
+            >
+              {(bSlice) => (
             <div className="table-scroll">
               <table>
                 <thead>
@@ -5161,7 +6059,7 @@ function RequesterDetailScreen({ id }: { id: string }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {r.data.borrowings.map((b) => (
+                  {bSlice.map((b) => (
                     <tr key={b.id}>
                       <td>
                         <Link to={`/stock/${b.component}/`}>
@@ -5185,7 +6083,7 @@ function RequesterDetailScreen({ id }: { id: string }) {
                       </td>
                     </tr>
                   ))}
-                  {!r.data.borrowings.length && (
+                  {!bSlice.length && (
                     <tr>
                       <td colSpan={7} className="empty">
                         No borrowing records for this requester in your department.
@@ -5195,6 +6093,8 @@ function RequesterDetailScreen({ id }: { id: string }) {
                 </tbody>
               </table>
             </div>
+              )}
+            </ClientPaged>
           </section>
         </>
       )}
@@ -5215,7 +6115,10 @@ function ReportsScreen() {
     [dateFrom, setDateFrom] = useState(""),
     [dateTo, setDateTo] = useState(""),
     [q, setQ] = useState(""),
-    [p, setP] = useState(1);
+    [p, setP] = useState(1),
+    [pageSize, setPageSize] = useState(10),
+    [sort, setSort] = useState("issued_at"),
+    [order, setOrder] = useState<"asc" | "desc">("desc");
 
   const queryParams = new URLSearchParams();
   if (department) queryParams.set("department", department);
@@ -5230,6 +6133,9 @@ function ReportsScreen() {
 
   const listQuery = new URLSearchParams(queryParams);
   listQuery.set("page", String(p));
+  listQuery.set("page_size", String(pageSize));
+  listQuery.set("sort", sort);
+  listQuery.set("order", order);
   const r = useResource<ReportsResponse>(`reports/?${listQuery.toString()}`);
 
   const exportUrl = (fmt: "csv" | "xlsx") => {
@@ -5566,7 +6472,14 @@ function ReportsScreen() {
                           {row.status_label}
                         </span>
                       </td>
-                      <td>{row.issued_by}</td>
+                      <td>
+                        <div>{row.issued_by}</div>
+                        {row.borrowing_id && row.outstanding > 0 && (
+                          <div style={{ marginTop: 4 }}>
+                            <SendReminderButton borrowingId={row.borrowing_id} />
+                          </div>
+                        )}
+                      </td>
                     </tr>
                   ))}
                   {!r.data.results.length && (
@@ -5579,10 +6492,213 @@ function ReportsScreen() {
                 </tbody>
               </table>
             </div>
-            <Pager data={r.data} onPage={setP} />
+            <TableControls
+              sort={sort}
+              order={order}
+              pageSize={pageSize}
+              options={[
+                { value: "issued_at", label: "Issued date" },
+                { value: "component_name", label: "Component" },
+                { value: "department_code", label: "Department" },
+                { value: "category", label: "Category" },
+                { value: "sub_category", label: "Sub category" },
+                { value: "roll", label: "Roll / ID" },
+                { value: "name", label: "Name" },
+                { value: "quantity", label: "Qty" },
+                { value: "returned", label: "Returned" },
+                { value: "outstanding", label: "Outstanding" },
+                { value: "due_date", label: "Due date" },
+                { value: "status", label: "Status" },
+              ]}
+              onSort={(v) => { setSort(v); setP(1); }}
+              onOrder={(v) => { setOrder(v); setP(1); }}
+              onPageSize={(n) => { setPageSize(n); setP(1); }}
+            />
+            <Pager data={r.data} pageSize={pageSize} onPage={setP} onPageSize={(n) => { setPageSize(n); setP(1); }} />
           </>
         ) : (
           <Loading />
+        )}
+      </section>
+    </>
+  );
+}
+
+
+function ActiveSessionsScreen() {
+  const [role, setRole] = useState("all"),
+    [q, setQ] = useState(""),
+    [p, setP] = useState(1),
+    [pageSize, setPageSize] = useState(10),
+    [sort, setSort] = useState("last_seen_at"),
+    [order, setOrder] = useState<"asc" | "desc">("desc"),
+    [busyId, setBusyId] = useState<number | null>(null),
+    [error, setError] = useState("");
+  const { notice } = useContext(Auth);
+  const r = useResource<ActiveSessionsPage>(
+    `active-sessions/?role=${encodeURIComponent(role)}&q=${encodeURIComponent(q)}&page=${p}&page_size=${pageSize}&sort=${sort}&order=${order}`,
+  );
+  const keys = useRef<Record<number, string>>({});
+
+  async function forceLogout(id: number, label: string) {
+    if (!window.confirm(`Force logout ${label}? Their active session will end immediately.`))
+      return;
+    keys.current[id] ??= token();
+    setBusyId(id);
+    setError("");
+    try {
+      const res = await api<{ detail: string }>(
+        `active-sessions/${id}/force-logout/`,
+        "POST",
+        { token: keys.current[id] },
+      );
+      delete keys.current[id];
+      notice(res.detail || `${label} signed out.`);
+      r.reload();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  return (
+    <>
+      <Heading
+        title="Active sessions"
+        eyebrow="SUPERADMIN / LIVE LOGIN CONTROL"
+        description="Each account is limited to one active session at a time. Signing in on another device automatically ends the previous session. You can also force logout any user below."
+      >
+        <button type="button" className="secondary" onClick={r.reload}>
+          Refresh
+        </button>
+        <Link className="button secondary" to="/accounts/superadmin/">
+          Back to Superadmin
+        </Link>
+      </Heading>
+      <div className="stats">
+        {[
+          ["all", "Active logins", "Currently signed in"],
+          ["superadmin", "Superadmins", "Active admin sessions"],
+          ["staff", "Lab staff", "Active staff sessions"],
+          ["requester", "Requesters", "Active requester sessions"],
+        ].map(([k, title, sub]) => (
+          <button
+            type="button"
+            className={`stat stat-filter ${role === k ? "selected" : ""}`}
+            key={k}
+            onClick={() => {
+              setRole(k);
+              setP(1);
+            }}
+          >
+            <span>{title}</span>
+            <b>{r.data?.counts?.[k as keyof ActiveSessionsPage["counts"]] ?? 0}</b>
+            <small>{sub}</small>
+          </button>
+        ))}
+      </div>
+      <section className="panel spares">
+        <Search
+          value={q}
+          onChange={(x) => {
+            setQ(x);
+            setP(1);
+          }}
+          label="Search active sessions"
+          placeholder="Name, username, email, IP address, or device"
+        />
+        <ErrorBox message={error || r.error} />
+        {r.data ? (
+          <>
+            <TableControls
+              sort={sort}
+              order={order}
+              pageSize={pageSize}
+              options={[
+                { value: "last_seen_at", label: "Last active" },
+                { value: "logged_in_at", label: "Signed in" },
+                { value: "name", label: "Name" },
+                { value: "username", label: "Username" },
+                { value: "role", label: "Role" },
+                { value: "ip", label: "IP address" },
+              ]}
+              onSort={(v) => { setSort(v); setP(1); }}
+              onOrder={(v) => { setOrder(v); setP(1); }}
+              onPageSize={(n) => { setPageSize(n); setP(1); }}
+            />
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>User</th>
+                    <th>Role</th>
+                    <th>IP address</th>
+                    <th>Browser / Device</th>
+                    <th>Signed in</th>
+                    <th>Last active</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {r.data.results.map((s) => (
+                    <tr key={s.id}>
+                      <td>
+                        <b>{s.name}</b>
+                        <small>{s.email || s.username}</small>
+                      </td>
+                      <td>
+                        <span
+                          className={`badge ${
+                            s.active_role === "superadmin"
+                              ? "info"
+                              : s.active_role === "staff"
+                                ? "ok"
+                                : "warn"
+                          }`}
+                        >
+                          {s.active_role}
+                        </span>
+                      </td>
+                      <td className="mono">{s.ip_address}</td>
+                      <td>{s.device_label}</td>
+                      <td>{date(s.logged_in_at)}</td>
+                      <td>{date(s.last_seen_at)}</td>
+                      <td>
+                        {s.is_current ? (
+                          <span className="badge ok">This session</span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="danger small-action"
+                            disabled={busyId === s.id}
+                            onClick={() => void forceLogout(s.id, s.name)}
+                          >
+                            {busyId === s.id ? "Ending…" : "Force logout"}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                  {!r.data.results.length && (
+                    <tr>
+                      <td colSpan={7} className="empty">
+                        No active sessions match this filter.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <Pager
+              data={r.data}
+              pageSize={pageSize}
+              onPage={setP}
+              onPageSize={(n) => { setPageSize(n); setP(1); }}
+            />
+          </>
+        ) : (
+          !r.error && <Loading />
         )}
       </section>
     </>
@@ -5594,9 +6710,12 @@ function AuditLogsScreen() {
       new URLSearchParams(location.search).get("category") || "all",
     ),
     [q, setQ] = useState(new URLSearchParams(location.search).get("q") || ""),
-    [p, setP] = useState(1);
+    [p, setP] = useState(1),
+    [pageSize, setPageSize] = useState(10),
+    [sort, setSort] = useState("date"),
+    [order, setOrder] = useState<"asc" | "desc">("desc");
   const r = useResource<AuditLogPage>(
-    `audit-logs/?category=${encodeURIComponent(category)}&q=${encodeURIComponent(q)}&page=${p}`,
+    `audit-logs/?category=${encodeURIComponent(category)}&q=${encodeURIComponent(q)}&page=${p}&page_size=${pageSize}&sort=${sort}&order=${order}`,
   );
   const categories: [string, string][] = [
     ["all", "All"],
@@ -5705,7 +6824,23 @@ function AuditLogsScreen() {
                 </tbody>
               </table>
             </div>
-            <Pager data={r.data} onPage={setP} />
+            <TableControls
+              sort={sort}
+              order={order}
+              pageSize={pageSize}
+              options={[
+                { value: "date", label: "Date" },
+                { value: "actor", label: "Actor" },
+                { value: "category", label: "Category" },
+                { value: "action", label: "Action" },
+                { value: "department", label: "Department" },
+                { value: "target", label: "Target" },
+              ]}
+              onSort={(v) => { setSort(v); setP(1); }}
+              onOrder={(v) => { setOrder(v); setP(1); }}
+              onPageSize={(n) => { setPageSize(n); setP(1); }}
+            />
+            <Pager data={r.data} pageSize={pageSize} onPage={setP} onPageSize={(n) => { setPageSize(n); setP(1); }} />
           </>
         ) : (
           !r.error && <Loading />
@@ -5971,6 +7106,12 @@ function Screen({ path, user }: { path: string; user: User }) {
     ) : (
       <ErrorBox message="Superadmin access required." />
     );
+  if (path === "/accounts/superadmin/sessions/")
+    return user.role === "superadmin" ? (
+      <ActiveSessionsScreen />
+    ) : (
+      <ErrorBox message="Superadmin access required." />
+    );
   if (path === "/accounts/superadmin/audit-logs/")
     return user.role === "superadmin" ? (
       <AuditLogsScreen />
@@ -6076,6 +7217,7 @@ function pageTitle(path: string) {
     return "Staff department";
   if (path === "/accounts/superadmin/requesters/new/") return "Create requester";
   if (path.startsWith("/accounts/superadmin/requesters/")) return "Requesters";
+  if (path === "/accounts/superadmin/sessions/") return "Active sessions";
   if (path === "/accounts/superadmin/audit-logs/") return "Audit logs";
   if (path.startsWith("/accounts/superadmin")) return "Administration";
   return "Lab workspace";
@@ -6264,6 +7406,16 @@ function App() {
       </section>
     </div>
   );
+  if (user && user.must_change_password)
+    return (
+      <Auth.Provider value={context}>
+        <IconSprite />
+        <AuthLayout>
+          {feedback}
+          <ForcePasswordChangeScreen user={user} />
+        </AuthLayout>
+      </Auth.Provider>
+    );
   if (!user)
     return (
       <Auth.Provider value={context}>
@@ -6410,6 +7562,7 @@ function App() {
                     "admin",
                     path.startsWith("/accounts/superadmin/") &&
                       path !== "/accounts/superadmin/audit-logs/" &&
+                      path !== "/accounts/superadmin/sessions/" &&
                       !path.startsWith("/accounts/superadmin/requesters/"),
                   )}
                   {nav(
@@ -6417,6 +7570,12 @@ function App() {
                     "Requesters",
                     "users",
                     path.startsWith("/accounts/superadmin/requesters/"),
+                  )}
+                  {nav(
+                    "/accounts/superadmin/sessions/",
+                    "Active sessions",
+                    "admin",
+                    path === "/accounts/superadmin/sessions/",
                   )}
                   {nav(
                     "/accounts/superadmin/audit-logs/",

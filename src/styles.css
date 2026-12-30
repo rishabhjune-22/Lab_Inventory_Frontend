@@ -569,20 +569,297 @@ button.small-action {
   margin: 0 0 6px;
 }
 .modal-card form p {
-  margin: 12px 0;
+  margin: 14px 0;
 }
-.modal-card form label {
+.modal-card form p > label:not(.checkbox-inline) {
   display: block;
   font-size: 12px;
-  font-weight: 550;
-  margin-bottom: 4px;
-  color: #466451;
+  font-weight: 600;
+  margin-bottom: 6px;
+  color: #365242;
 }
-.modal-card form input,
+.modal-card form input:not([type="radio"]):not([type="checkbox"]),
 .modal-card form select {
   width: 100%;
-  padding: 9px 11px;
+  padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
+  font-size: 14px;
+  background: white;
+  color: var(--ink);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.modal-card form input:not([type="radio"]):not([type="checkbox"]):focus,
+.modal-card form select:focus {
+  outline: none;
+  border-color: var(--green);
+  box-shadow: 0 0 0 3px rgba(27, 107, 74, 0.12);
+}
+.modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 20px;
+}
+.modal-actions button {
+  flex: 1 1 auto;
+  justify-content: center;
+  min-height: 40px;
+}
+.table-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 12px;
+  margin: 10px 0 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.table-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  color: #466451;
+}
+.table-controls select,
+.page-size-select {
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: white;
+  color: var(--ink);
+  font-size: 12px;
+  min-width: 0;
+  width: auto;
+}
+.sort-dir-btn {
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 7px;
+  white-space: nowrap;
+}
+.pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+.pagination-left,
+.pagination-right {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.pagination-range {
+  font-size: 12px;
+  color: var(--muted);
+}
+.pagination-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.temp-password-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  margin: 14px 0;
+  border-radius: 10px;
+  border: 1.5px dashed var(--green);
+  background: #f2f8f4;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--green-dark);
+  word-break: break-all;
+}
+.mode-toggle {
+  display: grid;
+  gap: 10px;
+  margin: 16px 0;
+}
+.mode-toggle .mode-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  margin: 0;
+  border: 1.5px solid var(--line);
+  border-radius: 10px;
+  background: #fbfdfb;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+.mode-toggle .mode-option:hover {
+  border-color: #9ec0ab;
+  background: #f4f9f6;
+}
+.mode-toggle .mode-option.selected {
+  border-color: var(--green);
+  background: #eef6f1;
+  box-shadow: 0 0 0 3px rgba(27, 107, 74, 0.09);
+}
+.mode-toggle .mode-option input[type="radio"] {
+  flex: 0 0 auto;
+  width: 17px;
+  height: 17px;
+  margin: 2px 0 0;
+  padding: 0;
+  border: none;
+  box-shadow: none;
+  accent-color: var(--green);
+  cursor: pointer;
+}
+.mode-toggle .mode-option-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.mode-toggle .mode-option-body b {
   font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.3;
+}
+.mode-toggle .mode-option-body small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+  line-height: 1.35;
+}
+.checkbox-inline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: #365242;
+  cursor: pointer;
+  user-select: none;
+}
+.checkbox-inline input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  box-shadow: none;
+  accent-color: var(--green);
+  cursor: pointer;
+}
+.force-pw-card {
+  padding: 24px;
+  margin-top: 18px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: white;
+  box-shadow: 0 10px 28px rgba(15, 38, 28, 0.06);
+}
+.force-pw-card .pw-rules {
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f4f9f6;
+  border: 1px solid #d7e6dc;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #365242;
+}
+.force-pw-field {
+  margin: 14px 0;
+}
+.force-pw-field label {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: #365242;
+  margin-bottom: 6px;
+}
+.pw-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.pw-input-wrap input {
+  width: 100%;
+  padding: 10px 64px 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 14px;
+  background: white;
+  color: var(--ink);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.pw-input-wrap input:focus {
+  outline: none;
+  border-color: var(--green);
+  box-shadow: 0 0 0 3px rgba(27, 107, 74, 0.12);
+}
+.pw-toggle-btn {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: transparent;
+  border: none;
+  color: var(--green);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.pw-toggle-btn:hover {
+  background: #eef6f1;
+}
+.pw-hint {
+  display: block;
+  font-size: 12px;
+  margin-top: 6px;
+}
+.pw-hint.ok {
+  color: var(--green-dark);
+}
+.pw-hint.bad {
+  color: #b42318;
+}
+.force-pw-footer {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+@media (max-width: 520px) {
+  .modal-card {
+    padding: 18px;
+  }
+  .modal-actions {
+    flex-direction: column;
+  }
+  .force-pw-card {
+    padding: 18px;
+  }
+  .force-pw-footer {
+    flex-direction: column;
+    align-items: stretch;
+    text-align: center;
+  }
 }

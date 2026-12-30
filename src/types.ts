@@ -14,6 +14,7 @@ export interface User {
   dual_role?: boolean;
   has_staff?: boolean;
   has_requester?: boolean;
+  must_change_password?: boolean;
 }
 export interface Session {
   user: User | null;
@@ -148,6 +149,7 @@ export interface Page<T> {
   count: number;
   pages: number;
   page: number;
+  page_size?: number;
 }
 export interface Inventory extends Page<Stock> {
   totals: Record<string, number | null>;
@@ -430,4 +432,21 @@ export interface SearchSuggestion {
   label: string;
   sub: string;
   href: string;
+}
+
+export interface ActiveSessionRow {
+  id: number;
+  user_id: number;
+  name: string;
+  username: string;
+  email: string;
+  active_role: "superadmin" | "staff" | "requester" | string;
+  ip_address: string;
+  device_label: string;
+  logged_in_at: string;
+  last_seen_at: string;
+  is_current: boolean;
+}
+export interface ActiveSessionsPage extends Page<ActiveSessionRow> {
+  counts: { all: number; superadmin: number; staff: number; requester: number };
 }
