@@ -44,6 +44,7 @@ import type {
   ActiveSessionsPage,
   RequesterPage,
   IssueRequesterOption,
+  IssueItemOption,
   RequesterDetail,
   ReportsResponse,
   ItemImage,
@@ -107,24 +108,37 @@ function usePath() {
 }
 function useResource<T>(path: string) {
   const [data, setData] = useState<T | null>(null),
+    [loading, setLoading] = useState(true),
     [error, setError] = useState(""),
     [revision, reload] = useState(0);
+  const base = path.split("?")[0];
+  const prevBase = useRef(base);
   useEffect(() => {
     let alive = true;
     setError("");
-    setData(null);
+    setLoading(true);
+    if (prevBase.current !== base) {
+      prevBase.current = base;
+      setData(null);
+    }
     api<T>(path)
       .then((x) => {
-        if (alive) setData(x);
+        if (alive) {
+          setData(x);
+          setLoading(false);
+        }
       })
       .catch((e) => {
-        if (alive) setError(String(e.message));
+        if (alive) {
+          setError(String(e.message));
+          setLoading(false);
+        }
       });
     return () => {
       alive = false;
     };
-  }, [path, revision]);
-  return { data, error, reload: () => reload((x) => x + 1) };
+  }, [path, base, revision]);
+  return { data, loading, error, reload: () => reload((x) => x + 1) };
 }
 function Icon({ name }: { name: string }) {
   return (
@@ -139,6 +153,119 @@ function IconSprite() {
       className="sprite-container"
       dangerouslySetInnerHTML={{ __html: originalIcons }}
     />
+  );
+}
+interface PendingNotif {
+  count: number;
+  latest: {
+    id: number;
+    reference: string;
+    department: string;
+    department_code: string;
+    requester_name: string;
+    requester_roll: string;
+    created_at: string;
+    expected_return_date: string | null;
+    item_summary: string;
+  }[];
+}
+function NotificationBell({ path }: { path: string }) {
+  const [open, setOpen] = useState(false);
+  const [data, setData] = useState<PendingNotif | null>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  async function load() {
+    try {
+      const res = await api<PendingNotif>("notifications/pending-requests/");
+      setData(res);
+    } catch {
+      // ignore transient network errors
+    }
+  }
+  useEffect(() => {
+    void load();
+    const id = window.setInterval(() => void load(), 30000);
+    return () => window.clearInterval(id);
+  }, [path]);
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const count = data?.count ?? 0;
+  return (
+    <div className="notif-wrap" ref={wrapRef}>
+      <button
+        type="button"
+        className="notif-bell"
+        aria-label={`Pending item requests, ${count}`}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        onClick={() => {
+          const next = !open;
+          setOpen(next);
+          if (next) void load();
+        }}
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+          <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+        </svg>
+        {count > 0 && (
+          <span className="notif-badge" aria-hidden="true">
+            {count > 99 ? "99+" : count}
+          </span>
+        )}
+      </button>
+      {open && (
+        <div className="notif-dropdown" role="menu">
+          <div className="notif-header">
+            <b>New item requests</b>
+            <span>{count} pending</span>
+          </div>
+          <div className="notif-list">
+            {data?.latest.length ? (
+              data.latest.map((item) => (
+                <Link
+                  key={item.id}
+                  className="notif-item"
+                  to={`/requests/?status=pending&q=${encodeURIComponent(item.requester_roll)}`}
+                  onClick={() => setOpen(false)}
+                >
+                  <div className="notif-item-top">
+                    <b>{item.reference}</b>
+                    <small>{item.department_code || "Lab"}</small>
+                  </div>
+                  <div className="notif-item-sub">
+                    {item.requester_name} ({item.requester_roll})
+                  </div>
+                  <div className="notif-item-meta">
+                    {item.item_summary}
+                    {item.expected_return_date ? ` · Due ${item.expected_return_date}` : ""}
+                  </div>
+                </Link>
+              ))
+            ) : (
+              <div className="notif-empty">No pending requests right now.</div>
+            )}
+          </div>
+          <Link className="notif-footer" to="/requests/?status=pending" onClick={() => setOpen(false)}>
+            View all item requests
+          </Link>
+        </div>
+      )}
+    </div>
   );
 }
 function DirectIssue() {
@@ -880,6 +1007,7 @@ function DynamicForm({
     item_types?: ItemTypeOption[];
     existing_components?: ExistingComponentDefaults[];
     requesters?: IssueRequesterOption[];
+    items?: IssueItemOption[];
   }>(`schemas/${kind}/${pk ? pk + "/" : ""}`);
   const options = useResource<Options>("options/");
   const [values, setValues] = useState<Values>({}),
@@ -888,7 +1016,10 @@ function DynamicForm({
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [scan, setScan] = useState(""),
-    [scanStatus, setScanStatus] = useState("");
+    [scanStatus, setScanStatus] = useState(""),
+    [scanSuggest, setScanSuggest] = useState<SearchSuggestion[]>([]),
+    [scanOpen, setScanOpen] = useState(false),
+    [scanIdx, setScanIdx] = useState(-1);
   const key = useRef(token()),
     uncertain = useRef<Values | null>(null),
     receiveDefaults = useRef<Values>({});
@@ -898,6 +1029,65 @@ function DynamicForm({
     kind === "receive" ? (resource.data?.existing_components ?? []) : [];
   const issueRequesters =
     kind === "issue" ? (resource.data?.requesters ?? []) : [];
+  const issueItems =
+    kind === "issue" ? (resource.data?.items ?? []) : [];
+  const issueHasReturnable =
+    kind === "issue" &&
+    parseAddedCodes(String(values.codes || "")).some(
+      ({ code }) => lookupIssueItem(code)?.stock_type === "reusable",
+    );
+  function lookupIssueItem(barcode: string): IssueItemOption | undefined {
+    const code = barcode.trim().toUpperCase();
+    const deptId = Number(values.department || 0);
+    return (
+      (deptId
+        ? issueItems.find((i) => i.barcode.toUpperCase() === code && i.department === deptId)
+        : undefined) || issueItems.find((i) => i.barcode.toUpperCase() === code)
+    );
+  }
+  function parseAddedCodes(rawCodes: string): { code: string; qty: number }[] {
+    const totals = new Map<string, number>();
+    for (const line of String(rawCodes || "").split(/\r?\n/)) {
+      const m = line.trim().toUpperCase().match(/^(TYP-\d{6,12})(?:\s*[X×*]\s*(\d+))?$/);
+      if (!m) continue;
+      totals.set(m[1], (totals.get(m[1]) || 0) + Number(m[2] || 1));
+    }
+    return Array.from(totals, ([code, qty]) => ({ code, qty }));
+  }
+  function updateAddedQty(code: string, nextQty: number) {
+    const entries = parseAddedCodes(String(values.codes || ""));
+    const updated = entries
+      .map((e) => (e.code === code ? { ...e, qty: nextQty } : e))
+      .filter((e) => e.qty > 0);
+    change("codes", updated.map((e) => `${e.code} x ${e.qty}`).join("\n"));
+  }
+  useEffect(() => {
+    if (kind !== "issue") return;
+    const term = scan.trim();
+    if (term.length < 3) {
+      setScanSuggest([]);
+      setScanOpen(false);
+      setScanIdx(-1);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const dept = values.department ? `&department=${encodeURIComponent(String(values.department))}` : "";
+      api<{ results: SearchSuggestion[] }>(
+        `search-suggestions/?q=${encodeURIComponent(term)}&scope=issue${dept}`,
+      )
+        .then((res) => {
+          const items = (res.results || []).filter((x) => x.barcode);
+          setScanSuggest(items);
+          setScanOpen(items.length > 0);
+          setScanIdx(-1);
+        })
+        .catch(() => {
+          setScanSuggest([]);
+          setScanOpen(false);
+        });
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [kind, scan, values.department]);
   useEffect(() => {
     if (resource.data) {
       const v: Values = {};
@@ -968,6 +1158,14 @@ function DynamicForm({
   async function save(e: FormEvent) {
     e.preventDefault();
     setError("");
+    if (
+      kind === "issue" &&
+      issueHasReturnable &&
+      !String(values.expected_return_date || "").trim()
+    ) {
+      setError("Expected return date is required when issuing returnable items.");
+      return;
+    }
     if (
       [
         "staff-signup",
@@ -1040,12 +1238,13 @@ function DynamicForm({
     }
   }
   function applyBarcodeScan(raw: string, componentName = "") {
+    const resolvedName = componentName || lookupIssueItem(raw)?.name || "";
     setValues((v) => {
       try {
         const merged = mergeScanIntoCodes(String(v.codes || ""), raw);
         queueMicrotask(() =>
           setScanStatus(
-            `${merged.code}${componentName ? ` (${componentName})` : ""}: ${merged.itemTotal} unit(s). ${merged.grandTotal} units in this issue.`,
+            `${resolvedName ? `${resolvedName} (${merged.code})` : merged.code}: ${merged.itemTotal} unit(s). ${merged.grandTotal} units in this issue.`,
           ),
         );
         return { ...v, codes: merged.codes };
@@ -1056,14 +1255,58 @@ function DynamicForm({
       }
     });
   }
+  function selectSuggestion(s: SearchSuggestion) {
+    if (!s.barcode) return;
+    applyBarcodeScan(s.barcode, s.label);
+    setScan("");
+    setScanSuggest([]);
+    setScanOpen(false);
+    setScanIdx(-1);
+    document.getElementById("scan")?.focus();
+  }
   function addToList() {
+    const raw = scan.trim();
+    if (!raw) return;
+    // If a suggestion is highlighted or raw is a product name matching a suggestion, pick it!
+    if (scanOpen && scanIdx >= 0 && scanSuggest[scanIdx]?.barcode) {
+      selectSuggestion(scanSuggest[scanIdx]);
+      return;
+    }
+    if (!/^TYP-\d{6,12}$/i.test(raw)) {
+      const exact = scanSuggest.find(
+        (s) => s.barcode && s.label.toLowerCase() === raw.toLowerCase(),
+      );
+      if (exact) {
+        selectSuggestion(exact);
+        return;
+      }
+      if (scanSuggest.length === 1 && scanSuggest[0].barcode) {
+        selectSuggestion(scanSuggest[0]);
+        return;
+      }
+      const localMatch = issueItems.filter((i) =>
+        i.name.toLowerCase() === raw.toLowerCase(),
+      );
+      if (localMatch.length === 1) {
+        applyBarcodeScan(localMatch[0].barcode, localMatch[0].name);
+        setScan("");
+        setScanSuggest([]);
+        setScanOpen(false);
+        document.getElementById("scan")?.focus();
+        return;
+      }
+    }
     try {
-      const merged = mergeScanIntoCodes(String(values.codes || ""), scan);
+      const merged = mergeScanIntoCodes(String(values.codes || ""), raw);
+      const itemName = lookupIssueItem(merged.code)?.name || "";
       change("codes", merged.codes);
       setScanStatus(
-        `${merged.code}: ${merged.itemTotal} unit(s). ${merged.grandTotal} units in this issue.`,
+        `${itemName ? `${itemName} (${merged.code})` : merged.code}: ${merged.itemTotal} unit(s). ${merged.grandTotal} units in this issue.`,
       );
       setScan("");
+      setScanSuggest([]);
+      setScanOpen(false);
+      setScanIdx(-1);
       document.getElementById("scan")?.focus();
     } catch (e) {
       setScanStatus((e as Error).message);
@@ -1090,31 +1333,134 @@ function DynamicForm({
         >
           {kind === "issue" && (
             <div className="scanner">
-              <label htmlFor="scan">Scan or type a barcode</label>
+              <label htmlFor="scan">Scan barcode or type product name</label>
               <div className="search">
-                <input
-                  id="scan"
-                  autoComplete="off"
-                  autoFocus
-                  placeholder="TYP-000001"
-                  value={scan}
-                  onChange={(e) => setScan(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      addToList();
-                    }
-                  }}
-                />
+                <div className="issue-suggest-wrap">
+                  <input
+                    id="scan"
+                    autoComplete="off"
+                    autoFocus
+                    placeholder="TYP-000001 or type 3+ letters of product name"
+                    value={scan}
+                    onChange={(e) => setScan(e.target.value)}
+                    onFocus={() => {
+                      if (scanSuggest.length) setScanOpen(true);
+                    }}
+                    onBlur={() => {
+                      window.setTimeout(() => setScanOpen(false), 160);
+                    }}
+                    onKeyDown={(e) => {
+                      if (scanOpen && scanSuggest.length > 0) {
+                        if (e.key === "ArrowDown") {
+                          e.preventDefault();
+                          setScanIdx((i) => Math.min(i + 1, scanSuggest.length - 1));
+                          return;
+                        }
+                        if (e.key === "ArrowUp") {
+                          e.preventDefault();
+                          setScanIdx((i) => Math.max(i - 1, -1));
+                          return;
+                        }
+                        if (e.key === "Escape") {
+                          setScanOpen(false);
+                          setScanIdx(-1);
+                          return;
+                        }
+                      }
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        addToList();
+                      }
+                    }}
+                  />
+                  {scanOpen && scanSuggest.length > 0 && (
+                    <div className="suggest-list" role="listbox" aria-label="Product suggestions">
+                      {scanSuggest.map((s, idx) => (
+                        <button
+                          type="button"
+                          key={`${s.kind}-${s.barcode}-${idx}`}
+                          role="option"
+                          aria-selected={idx === scanIdx}
+                          className={`suggest-item ${idx === scanIdx ? "active" : ""}`}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            selectSuggestion(s);
+                          }}
+                        >
+                          <span className="suggest-item-main">
+                            <span className="suggest-kind">{s.kind_label}</span>
+                            <span className="suggest-text">
+                              <b>{s.label}</b>
+                              {s.sub && <small>{s.sub}</small>}
+                            </span>
+                          </span>
+                          <span className="suggest-add-hint">+ Add</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 <button type="button" onClick={addToList}>
                   Add to list
                 </button>
               </div>
               <small>
-                Each scan adds one unit, including repeated scans. Review the
-                quantities before confirming.
+                Scan a barcode, type a barcode, or enter 3+ letters of a product
+                name to pick from suggestions. Each add increases the quantity by 1.
               </small>
               <p role="status">{scanStatus}</p>
+              {(() => {
+                const added = parseAddedCodes(String(values.codes || ""));
+                if (!added.length) return null;
+                return (
+                  <div className="issue-items-list" aria-label="Added items">
+                    {added.map((entry) => {
+                      const info = lookupIssueItem(entry.code);
+                      return (
+                        <div className="issue-item-row" key={entry.code}>
+                          <div className="issue-item-info">
+                            <b>
+                              {info ? `${info.name} (${entry.code})` : entry.code} × {entry.qty}
+                            </b>
+                            <small>
+                              {info
+                                ? `${info.department_code} · ${info.available} ${info.unit} available`
+                                : "Barcode added"}
+                            </small>
+                          </div>
+                          <div className="issue-item-qty">
+                            <button
+                              type="button"
+                              className="secondary small-action"
+                              aria-label={`Decrease quantity for ${entry.code}`}
+                              onClick={() => updateAddedQty(entry.code, entry.qty - 1)}
+                            >
+                              −
+                            </button>
+                            <span className="qty-pill">{entry.qty}</span>
+                            <button
+                              type="button"
+                              className="secondary small-action"
+                              aria-label={`Increase quantity for ${entry.code}`}
+                              onClick={() => updateAddedQty(entry.code, entry.qty + 1)}
+                            >
+                              +
+                            </button>
+                            <button
+                              type="button"
+                              className="secondary small-action"
+                              aria-label={`Remove ${entry.code}`}
+                              onClick={() => updateAddedQty(entry.code, 0)}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
               <MobileScannerBridge
                 mode="issue"
                 department={values.department}
@@ -1193,7 +1539,11 @@ function DynamicForm({
             const props = {
               id,
               name: f.name,
-              required: f.required,
+              required:
+                f.required ||
+                (kind === "issue" &&
+                  f.name === "expected_return_date" &&
+                  issueHasReturnable),
               disabled:
                 f.disabled ||
                 (isRequesterForm &&
@@ -1221,8 +1571,11 @@ function DynamicForm({
               <React.Fragment key={f.name}>
                 <p className={`field ${f.type === "hidden" ? "hidden" : ""}`}>
                   <label htmlFor={id}>
-                    {f.label}
-                    {f.label.endsWith(":") ? "" : ":"}
+                    {kind === "issue" && f.name === "expected_return_date"
+                      ? issueHasReturnable
+                        ? "Expected return date (required for returnable items):"
+                        : "Expected return date (optional for consumables):"
+                      : `${f.label}${f.label.endsWith(":") ? "" : ":"}`}
                   </label>
                   {kind === "receive" &&
                   f.name === "name" &&
@@ -1395,6 +1748,16 @@ function DynamicForm({
                         </option>
                       ))}
                     </select>
+                  ) : kind === "issue" && f.name === "codes" ? (
+                    <details className="raw-codes-details">
+                      <summary>Edit raw barcode list</summary>
+                      <textarea
+                        {...props}
+                        rows={f.rows || 6}
+                        value={String(value)}
+                        onChange={(e) => change(f.name, e.target.value)}
+                      />
+                    </details>
                   ) : f.type === "textarea" ? (
                     <textarea
                       {...props}
@@ -1515,20 +1878,89 @@ function DynamicForm({
 }
 
 function InventoryScreen({ requester = false }: { requester?: boolean }) {
-  const [q, setQ] = useState(
-      new URLSearchParams(location.search).get("q") || "",
-    ),
-    [department, setDept] = useState(
-      new URLSearchParams(location.search).get("department") || "",
-    ),
+  const { user } = useContext(Auth);
+  const sp = new URLSearchParams(location.search);
+  const [q, setQ] = useState(sp.get("q") || ""),
+    [department, setDept] = useState(sp.get("department") || ""),
+    [category, setCategory] = useState(sp.get("category") || ""),
+    [subCategory, setSubCategory] = useState(sp.get("sub_category") || ""),
+    [imageFilter, setImageFilter] = useState(sp.get("has_image") || ""),
     [p, setP] = useState(1),
     [pageSize, setPageSize] = useState(10),
     [sort, setSort] = useState("name"),
     [order, setOrder] = useState<"asc" | "desc">("asc");
   const r = useResource<Inventory>(
-      `inventory/?q=${encodeURIComponent(q)}&department=${department}&page=${p}&page_size=${pageSize}&sort=${sort}&order=${order}`,
+      `inventory/?q=${encodeURIComponent(q)}&department=${department}&category=${category}&sub_category=${subCategory}&has_image=${imageFilter}&page=${p}&page_size=${pageSize}&sort=${sort}&order=${order}`,
     ),
-    o = useResource<Options>("options/");
+    o = useResource<Options>("options/"),
+    filterBar = (
+      <div className="inventory-filter-bar">
+        <select
+          name="category"
+          aria-label="Category"
+          value={category}
+          onChange={(e) => {
+            setCategory(e.target.value);
+            setSubCategory("");
+            setP(1);
+          }}
+        >
+          <option value="">All categories</option>
+          {(o.data?.categories ?? []).map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+        <select
+          name="sub_category"
+          aria-label="Sub category"
+          value={subCategory}
+          onChange={(e) => {
+            setSubCategory(e.target.value);
+            setP(1);
+          }}
+        >
+          <option value="">All sub categories</option>
+          {(o.data?.sub_categories ?? [])
+            .filter((s) => !category || String(s.category_id) === category)
+            .map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+        </select>
+        <select
+          name="has_image"
+          aria-label="Image status"
+          value={imageFilter}
+          onChange={(e) => {
+            setImageFilter(e.target.value);
+            setP(1);
+          }}
+        >
+          <option value="">All items (images)</option>
+          <option value="without">Without image</option>
+          <option value="with">With image</option>
+        </select>
+        {(department || category || subCategory || imageFilter || q) && (
+          <button
+            type="button"
+            className="secondary clear-filters-btn"
+            onClick={() => {
+              setQ("");
+              setDept("");
+              setCategory("");
+              setSubCategory("");
+              setImageFilter("");
+              setP(1);
+            }}
+          >
+            Clear filters
+          </button>
+        )}
+      </div>
+    );
   return (
     <>
       {requester ? (
@@ -1565,6 +1997,7 @@ function InventoryScreen({ requester = false }: { requester?: boolean }) {
               {r.data?.count || 0} item{r.data?.count !== 1 ? "s" : ""}
             </span>
           </div>
+          {filterBar}
           <TableControls
             sort={sort}
             order={order}
@@ -1586,7 +2019,7 @@ function InventoryScreen({ requester = false }: { requester?: boolean }) {
           <ErrorBox message={r.error} />
           {r.data ? (
             <>
-              <section className="product-grid" aria-label="Lab inventory">
+              <section className={`product-grid${r.loading ? " table-refreshing" : ""}`} aria-label="Lab inventory">
                 {r.data.results.map((item) => (
                   <Product key={item.id} item={item} />
                 ))}
@@ -1633,7 +2066,7 @@ function InventoryScreen({ requester = false }: { requester?: boolean }) {
               </article>
             ))}
           </div>
-          <DirectIssue />
+          {user?.role !== "dept_admin" && <DirectIssue />}
           <section className="panel">
             <div className="panel-heading">
               <h2>Stock by item type and department</h2>
@@ -1668,6 +2101,7 @@ function InventoryScreen({ requester = false }: { requester?: boolean }) {
                 ))}
               </select>
             </Search>
+            {filterBar}
             <TableControls
               sort={sort}
               order={order}
@@ -1689,7 +2123,7 @@ function InventoryScreen({ requester = false }: { requester?: boolean }) {
             <ErrorBox message={r.error} />
             {r.data ? (
               <>
-                <div className="table-scroll">
+                <div className={`table-scroll${r.loading ? " table-refreshing" : ""}`}>
                   <table>
                     <thead>
                       <tr>
@@ -1777,7 +2211,10 @@ function CartShortcut() {
 function Product({ item }: { item: Stock }) {
   const [quantity, set] = useState(1),
     [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    [showReturnDate, setShowReturnDate] = useState(false),
+    [returnDate, setReturnDate] = useState("");
+  const isReturnable = item.stock_type === "reusable";
   const { notice, refreshCart } = useContext(Auth);
   const [previewImages, setPreviewImages] = useState<ItemImage[] | null>(null);
   const [previewIdx, setPreviewIdx] = useState(0);
@@ -1795,6 +2232,11 @@ function Product({ item }: { item: Stock }) {
     }
   }
   async function act(mode: "cart" | "request") {
+    if (mode === "request" && isReturnable && !returnDate.trim()) {
+      setShowReturnDate(true);
+      setError("");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -1807,6 +2249,7 @@ function Product({ item }: { item: Stock }) {
               lines: [{ component: item.id, quantity }],
               token: keys.current[mode],
               notes: "",
+              expected_return_date: isReturnable ? returnDate : null,
             },
       );
       keys.current[mode] = token();
@@ -1872,9 +2315,6 @@ function Product({ item }: { item: Stock }) {
         </span>
       </div>
       <div className="product-stock">
-        <span>
-          {item.available} {item.unit} available
-        </span>
         <Badge item={item} />
       </div>
       <ErrorBox message={error} />
@@ -1909,11 +2349,63 @@ function Product({ item }: { item: Stock }) {
           <button
             type="button"
             disabled={busy || !quantityValid(quantity, item.available)}
-            onClick={() => act("request")}
+            aria-expanded={isReturnable ? showReturnDate : undefined}
+            onClick={() => {
+              if (isReturnable) {
+                setError("");
+                setShowReturnDate((v) => !v);
+              } else {
+                void act("request");
+              }
+            }}
           >
             Request now
           </button>
         </div>
+        {isReturnable && (
+          <div className={`request-due-drawer${showReturnDate ? " open" : ""}`} aria-hidden={!showReturnDate}>
+            <div className="request-due-drawer-inner">
+              <div className="request-due-box">
+                <label htmlFor={`due-now-${item.id}`}>
+                  Expected return date (required):
+                </label>
+                <input
+                  id={`due-now-${item.id}`}
+                  type="date"
+                  min={new Date().toISOString().slice(0, 10)}
+                  value={returnDate}
+                  tabIndex={showReturnDate ? 0 : -1}
+                  onChange={(e) => {
+                    setReturnDate(e.target.value);
+                    if (error) setError("");
+                  }}
+                />
+                <div className="actions">
+                  <button
+                    type="button"
+                    disabled={busy || !returnDate.trim() || !quantityValid(quantity, item.available)}
+                    tabIndex={showReturnDate ? 0 : -1}
+                    onClick={() => void act("request")}
+                  >
+                    {busy ? "Submitting…" : "Confirm request"}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={busy}
+                    tabIndex={showReturnDate ? 0 : -1}
+                    onClick={() => {
+                      setShowReturnDate(false);
+                      setError("");
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </form>
     </article>
   );
@@ -2825,6 +3317,7 @@ function CartScreen() {
     [states, setStates] = useState<Record<number, string>>({}),
     [error, setError] = useState(""),
     [notes, setNotes] = useState(""),
+    [due, setDue] = useState(""),
     [busy, setBusy] = useState(false);
   const timers = useRef<Record<number, ReturnType<typeof setTimeout>>>({}),
     versions = useRef<Record<number, number>>({}),
@@ -2900,14 +3393,22 @@ function CartScreen() {
       setBusy(false);
     }
   }
+  const cartHasReturnable = Boolean(
+    r.data?.lines.some((l) => l.item.stock_type === "reusable"),
+  );
   async function checkout() {
     if (!cartRevision.current) return;
+    if (cartHasReturnable && !due.trim()) {
+      setError("Expected return date is required for returnable items.");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
       await api("cart/checkout/", "POST", {
         revision: cartRevision.current,
         notes,
+        expected_return_date: due || null,
       });
       await refreshCart();
       notice("Department requests submitted.");
@@ -3018,9 +3519,6 @@ function CartScreen() {
                         </td>
                         <td data-stock-check>
                           <Badge item={l.item} />
-                          <small>
-                            {l.item.available} {l.item.unit} available
-                          </small>
                           {quantity > l.item.available && (
                             <span className="shortage" role="status">
                               Stock changed. Reduce the quantity.
@@ -3065,6 +3563,21 @@ function CartScreen() {
                   void checkout();
                 }}
               >
+                <p>
+                  <label htmlFor="checkout-due">
+                    {cartHasReturnable
+                      ? "Expected return date (required for returnable items):"
+                      : "Expected return date (optional):"}
+                  </label>
+                  <input
+                    id="checkout-due"
+                    type="date"
+                    required={cartHasReturnable}
+                    min={new Date().toISOString().slice(0, 10)}
+                    value={due}
+                    onChange={(e) => setDue(e.target.value)}
+                  />
+                </p>
                 <p>
                   <label htmlFor="checkout-notes">Purpose / notes:</label>
                   <textarea
@@ -3120,22 +3633,37 @@ function CartScreen() {
 }
 
 function CustomRequestScreen() {
-  const r = useResource<{ fields: Field[] }>("schemas/request-line/");
+  const r = useResource<{
+    fields: Field[];
+    items?: { id: number; stock_type: string; name: string; barcode: string; department_code: string }[];
+  }>("schemas/request-line/");
   const [lines, setLines] = useState(
       Array.from({ length: 3 }, () => ({ component: "", quantity: 1 })),
     ),
     [notes, setNotes] = useState(""),
+    [due, setDue] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const key = useRef(token());
   const { notice } = useContext(Auth);
+  const hasReturnable = lines.some((l) => {
+    if (!l.component) return false;
+    const meta = r.data?.items?.find((it) => it.id === Number(l.component));
+    return meta?.stock_type === "reusable";
+  });
   async function submit(e: FormEvent) {
     e.preventDefault();
+    setError("");
+    if (hasReturnable && !due.trim()) {
+      setError("Expected return date is required for returnable items.");
+      return;
+    }
     setBusy(true);
     try {
       await api("requests/", "POST", {
         token: key.current,
         notes,
+        expected_return_date: due || null,
         lines: lines
           .filter((l) => l.component)
           .map((l) => ({
@@ -3185,7 +3713,7 @@ function CustomRequestScreen() {
                         .find((f) => f.name === "item")
                         ?.choices.map(([v, label]) => (
                           <option key={v} value={v}>
-                            {label}
+                            {v ? label.replace(/\s*·\s*\d+\s+[^·]+$/, "") : label}
                           </option>
                         ))}
                     </select>
@@ -3230,6 +3758,21 @@ function CustomRequestScreen() {
               requests for each department.
             </p>
             <p>
+              <label htmlFor="request-due">
+                {hasReturnable
+                  ? "Expected return date (required for returnable items):"
+                  : "Expected return date (optional):"}
+              </label>
+              <input
+                id="request-due"
+                type="date"
+                required={hasReturnable}
+                min={new Date().toISOString().slice(0, 10)}
+                value={due}
+                onChange={(e) => setDue(e.target.value)}
+              />
+            </p>
+            <p>
               <label htmlFor="request-notes">Purpose / notes:</label>
               <textarea
                 id="request-notes"
@@ -3253,8 +3796,11 @@ function CustomRequestScreen() {
 function RequestsScreen() {
   const { user, notice } = useContext(Auth);
   const staff = user?.role !== "requester";
-  const [status, setStatus] = useState(staff ? "pending" : "all"),
-    [q, setQ] = useState(""),
+  const isDeptAdmin = user?.role === "dept_admin";
+  const canHandle = staff && !isDeptAdmin;
+  const sp = new URLSearchParams(location.search);
+  const [status, setStatus] = useState(sp.get("status") || (staff ? "pending" : "all")),
+    [q, setQ] = useState(sp.get("q") || ""),
     [p, setP] = useState(1),
     [pageSize, setPageSize] = useState(10),
     [sort, setSort] = useState("date"),
@@ -3286,8 +3832,9 @@ function RequestsScreen() {
           <p className="eyebrow">LAB STORE / REQUEST QUEUE</p>
           <h1>Item requests</h1>
           <p className="muted">
-            Issue the remaining quantities together, or reject a request.
-            Cancelled units are excluded. Stock is checked again before issue.
+            {isDeptAdmin
+              ? "View pending and historical item requests for your department. Department Admin accounts have view-only access."
+              : "Issue the remaining quantities together, or reject a request. Cancelled units are excluded. Stock is checked again before issue."}
           </p>
           <Search
             className="search panel"
@@ -3356,6 +3903,8 @@ function RequestsScreen() {
               key={req.id}
               request={req}
               staff={staff}
+              canHandle={canHandle}
+              isDeptAdmin={isDeptAdmin}
               reload={r.reload}
             />
           ))}
@@ -3393,15 +3942,19 @@ function RequestsScreen() {
 function RequestCard({
   request: r,
   staff,
+  canHandle,
+  isDeptAdmin,
   reload,
 }: {
   request: Requisition;
   staff: boolean;
+  canHandle: boolean;
+  isDeptAdmin: boolean;
   reload: () => void;
 }) {
   const [quantities, setQuantities] = useState<Record<number, number>>({}),
     [notes, setNotes] = useState(""),
-    [due, setDue] = useState(""),
+    [due, setDue] = useState(r.expected_return_date || ""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const keys = useRef({ cancel: token(), "cancel-units": token() });
@@ -3410,6 +3963,10 @@ function RequestCard({
     action: "handle" | "cancel" | "cancel-units",
     decision?: string,
   ) {
+    if (action === "handle" && decision === "fulfill" && r.has_returnable && !due.trim()) {
+      setError("Expected return date is required when issuing returnable items.");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -3486,6 +4043,11 @@ function RequestCard({
       </div>
       <ErrorBox message={error} />
       {r.notes && <p>{r.notes}</p>}
+      {r.expected_return_date && (
+        <p className="muted">
+          Requested return date: <b>{r.expected_return_date}</b>
+        </p>
+      )}
       {r.lines.some((l) => l.remaining > 0) && (
         <div className="table-scroll">
           <table>
@@ -3497,7 +4059,7 @@ function RequestCard({
                   "Originally requested",
                   "Cancelled",
                   "Remaining quantity",
-                  "Current available",
+                  staff ? "Current available" : "Stock status",
                 ].map((x) => (
                   <th key={x}>{x}</th>
                 ))}
@@ -3525,7 +4087,17 @@ function RequestCard({
                       </b>
                     </td>
                     <td>
-                      {l.available} {l.unit}
+                      {staff ? (
+                        <>
+                          {l.available} {l.unit}
+                        </>
+                      ) : (
+                        <span
+                          className={`badge ${l.available === 0 ? "unavailable" : l.available < 10 ? "incomplete" : "available"}`}
+                        >
+                          {l.available === 0 ? "Out of stock" : l.available < 10 ? "Few stocks" : "In stock"}
+                        </span>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -3600,16 +4172,19 @@ function RequestCard({
           </ul>
         </div>
       )}
-      {staff && r.status === "pending" ? (
+      {canHandle && r.status === "pending" ? (
         <form className="handle-request" onSubmit={(e) => e.preventDefault()}>
           <input type="hidden" value="" readOnly />
           <div>
             <label htmlFor={`due-${r.id}`}>
-              Expected return date (optional for loans)
+              {r.has_returnable
+                ? "Expected return date (required for returnable items)"
+                : "Expected return date (optional for consumables)"}
             </label>
             <input
               id={`due-${r.id}`}
               type="date"
+              required={Boolean(r.has_returnable)}
               value={due}
               onChange={(e) => setDue(e.target.value)}
             />
@@ -3637,6 +4212,10 @@ function RequestCard({
             </button>
           </div>
         </form>
+      ) : isDeptAdmin && r.status === "pending" ? (
+        <p className="muted">
+          Pending department staff action (view-only for Department Admin).
+        </p>
       ) : r.status === "cancelled" ? (
         <p className="muted">
           {staff ? "Cancelled by requester" : "Cancelled by you"} on{" "}
@@ -4124,9 +4703,14 @@ function CatalogScreen({ academic = false }: { academic?: boolean }) {
                           <b>
                             {c.name} · {c.code}
                           </b>
-                          <small>{c.description}</small>
+                          <small>
+                            {c.department_code ? `${c.department_code} · ` : ""}
+                            {c.description}
+                          </small>
                         </div>
-                        <Link to={`/catalog/category/${c.id}/`}>Edit</Link>
+                        {(user?.role !== "dept_admin" || c.department_id === user?.department) && (
+                          <Link to={`/catalog/category/${c.id}/`}>Edit</Link>
+                        )}
                       </div>
                     ))}
                   </>
@@ -4161,15 +4745,17 @@ function CatalogScreen({ academic = false }: { academic?: boolean }) {
                           </b>
                           <small>{s.description}</small>
                         </div>
-                        <div className="catalog-actions">
-                          <Link to={`/catalog/sub-category/${s.id}/`}>Edit</Link>
-                          <SoftDeleteAction
-                            kind="sub-category"
-                            id={s.id}
-                            label={s.name}
-                            onDone={r.reload}
-                          />
-                        </div>
+                        {(user?.role !== "dept_admin" || s.category_department_id === user?.department) && (
+                          <div className="catalog-actions">
+                            <Link to={`/catalog/sub-category/${s.id}/`}>Edit</Link>
+                            <SoftDeleteAction
+                              kind="sub-category"
+                              id={s.id}
+                              label={s.name}
+                              onDone={r.reload}
+                            />
+                          </div>
+                        )}
                       </div>
                     ))}
                   </>
@@ -4351,6 +4937,14 @@ function CatalogScreen({ academic = false }: { academic?: boolean }) {
 }
 
 function CatalogEditor({ kind, id }: { kind: string; id?: string }) {
+  const { user, notice } = useContext(Auth);
+  const [createdDeptAdmin, setCreatedDeptAdmin] = useState<{
+    departmentLabel: string;
+    email: string;
+    temporary_password: string | null;
+    must_change_password: boolean;
+  } | null>(null);
+  const isSuper = user?.role === "superadmin";
   const education = ["course", "branch", "specialization"].includes(kind),
     newDepartment =
       kind === "department" &&
@@ -4364,7 +4958,7 @@ function CatalogEditor({ kind, id }: { kind: string; id?: string }) {
     <div className="narrow">
       <p className="eyebrow">
         {education
-          ? "SUPERADMIN / STUDENT OPTIONS"
+          ? `${isSuper ? "SUPERADMIN" : "DEPARTMENT ADMIN"} / STUDENT OPTIONS`
           : newDepartment
             ? "SUPERADMIN / DEPARTMENTS"
             : "LAB STORE / STOCK OPERATIONS"}
@@ -4391,12 +4985,69 @@ function CatalogEditor({ kind, id }: { kind: string; id?: string }) {
               : "Save record"
         }
         cancelTo={education || newDepartment ? "/accounts/superadmin/" : "/catalog/"}
-        onSuccess={() =>
+        onSuccess={(res) => {
+          const payload = res as {
+            label?: string;
+            dept_admin?: {
+              email: string;
+              temporary_password: string | null;
+              must_change_password: boolean;
+            };
+          } | null;
+          if (newDepartment && payload?.dept_admin) {
+            setCreatedDeptAdmin({
+              departmentLabel: payload.label || "New department",
+              ...payload.dept_admin,
+            });
+            return;
+          }
           href(
             education || newDepartment ? "/accounts/superadmin/" : "/catalog/",
-          )
-        }
+          );
+        }}
       />
+      {createdDeptAdmin && (
+        <section className="panel form-panel" style={{ marginTop: 18 }}>
+          <h2>Department Admin account created</h2>
+          <p className="muted">
+            Save these credentials for <b>{createdDeptAdmin.departmentLabel}</b>.
+            {createdDeptAdmin.must_change_password
+              ? " The department admin will be prompted to set a new password on first login."
+              : " The password you entered is active immediately."}
+          </p>
+          <dl className="detail-grid" style={{ marginTop: 12 }}>
+            <div>
+              <dt>Sign-in email</dt>
+              <dd className="mono">{createdDeptAdmin.email}</dd>
+            </div>
+            {createdDeptAdmin.temporary_password && (
+              <div>
+                <dt>Temporary password</dt>
+                <dd className="mono">
+                  {createdDeptAdmin.temporary_password}{" "}
+                  <button
+                    type="button"
+                    className="secondary small-action"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(createdDeptAdmin.temporary_password || "");
+                        notice("Temporary password copied.");
+                      } catch {
+                        notice("Select and copy the temporary password manually.");
+                      }
+                    }}
+                  >
+                    Copy
+                  </button>
+                </dd>
+              </div>
+            )}
+          </dl>
+          <div className="actions" style={{ marginTop: 16 }}>
+            <Link className="button" to="/accounts/superadmin/">Done — Back to Superadmin</Link>
+          </div>
+        </section>
+      )}
       {id && kind === "item-type" && (
         <ItemImagesManager itemTypeId={Number(id)} title={`Item type #${id}`} />
       )}
@@ -4642,7 +5293,7 @@ function ForcePasswordChangeScreen({ user }: { user: User }) {
       await refresh();
       notice("Password updated successfully.");
       href(
-        user.role === "superadmin"
+        user.role === "superadmin" || user.role === "dept_admin"
           ? "/accounts/superadmin/"
           : user.role === "requester"
             ? "/requester/"
@@ -4978,7 +5629,9 @@ function AdminScreen() {
       `staff/?status=${status}&q=${encodeURIComponent(q)}&page=${p}&page_size=${pageSize}&sort=${sort}&order=${order}`,
     ),
     keys = useRef<Record<string, string>>({});
-  const { notice } = useContext(Auth);
+  const { user, notice } = useContext(Auth);
+  const isSuper = user?.role === "superadmin";
+  const isDeptAdmin = user?.role === "dept_admin";
   const overview = useResource<CatalogOverview>("catalog-overview/");
   async function toggleReports(id: number, enabled: boolean) {
     const k = `${id}-reports-${enabled}`;
@@ -5026,9 +5679,9 @@ function AdminScreen() {
   return (
     <>
       <Heading
-        title="Superadmin panel"
-        eyebrow="IIT BHILAI / ACCESS MANAGEMENT"
-        description="Review staff account requests, manage requesters, and configure departments."
+        title={isSuper ? "Superadmin panel" : "Department Admin panel"}
+        eyebrow={isSuper ? "IIT BHILAI / ACCESS MANAGEMENT" : `IIT BHILAI / ${user?.department_code || "DEPARTMENT"} ADMIN`}
+        description={isSuper ? "Review staff account requests, manage requesters, and configure departments." : "Approve department staff, manage requesters, academics, categories, active sessions, and audit logs for your department."}
       >
         <Link className="button secondary" to="/reports/">
           Reports
@@ -5042,9 +5695,11 @@ function AdminScreen() {
         <Link className="button secondary" to="/accounts/superadmin/audit-logs/">
           Audit logs
         </Link>
-        <Link className="button" to="/accounts/superadmin/departments/new/">
-          + Create department
-        </Link>
+        {isSuper && (
+          <Link className="button" to="/accounts/superadmin/departments/new/">
+            + Create department
+          </Link>
+        )}
       </Heading>
       <div className="stats">
         {[
@@ -5064,7 +5719,7 @@ function AdminScreen() {
           </article>
         ))}
       </div>
-      <DirectIssue />
+      {isSuper && <DirectIssue />}
       <h2>Staff applications</h2>
       <section className="panel">
         <Search
@@ -5120,7 +5775,8 @@ function AdminScreen() {
                   {r.data.results.map((a) => (
                     <tr key={a.id}>
                       <td>
-                        <b>{a.name}</b>
+                        <b>{a.name}</b>{" "}
+                        {a.is_dept_admin && <span className="badge info">Dept Admin</span>}
                         <small>{a.email}</small>
                       </td>
                       <td>
@@ -5154,7 +5810,7 @@ function AdminScreen() {
                       </td>
                       <td className="staff-actions-cell">
                         <div className="staff-actions">
-                          {!a.superuser && (
+                          {!a.superuser && !(isDeptAdmin && a.is_dept_admin) && (
                             <>
                               <form
                                 className="review-form"
@@ -5266,12 +5922,14 @@ function AdminScreen() {
                               </form>
                               {a.status === "approved" && a.active && (
                                 <div className="catalog-actions" style={{ marginTop: 4 }}>
-                                  <Link
-                                    className="staff-department-link"
-                                    to={`/accounts/superadmin/staff/${a.user_id}/department/`}
-                                  >
-                                    Change department
-                                  </Link>
+                                  {isSuper && (
+                                    <Link
+                                      className="staff-department-link"
+                                      to={`/accounts/superadmin/staff/${a.user_id}/department/`}
+                                    >
+                                      Change department
+                                    </Link>
+                                  )}
                                   {a.has_reports && (
                                     <span className="badge info">
                                       Reports/Analytics
@@ -5383,6 +6041,7 @@ function AdminScreen() {
       <ErrorBox message={overview.error} />
       {overview.data && (
         <>
+          {isSuper && (
           <section className="panel spares">
             <div className="heading">
               <div>
@@ -5472,6 +6131,7 @@ function AdminScreen() {
               </details>
             )}
           </section>
+          )}
           {resetPwTarget && (
             <ResetPasswordModal
               userId={resetPwTarget.userId}
@@ -5528,7 +6188,11 @@ function AdminScreen() {
                       <td>{c.name}</td>
                       <td>{c.description || "—"}</td>
                       <td>
-                        <Link to={`/catalog/category/${c.id}/`}>Edit</Link>
+                        {(isSuper || c.department_id === user?.department) ? (
+                          <Link to={`/catalog/category/${c.id}/`}>Edit</Link>
+                        ) : (
+                          <span className="muted">Global</span>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -5584,15 +6248,19 @@ function AdminScreen() {
                       <td>{s.code}</td>
                       <td>{s.description || "—"}</td>
                       <td>
-                        <div className="catalog-actions">
-                          <Link to={`/catalog/sub-category/${s.id}/`}>Edit</Link>
-                          <SoftDeleteAction
-                            kind="sub-category"
-                            id={s.id}
-                            label={s.name}
-                            onDone={overview.reload}
-                          />
-                        </div>
+                        {(isSuper || s.category_department_id === user?.department) ? (
+                          <div className="catalog-actions">
+                            <Link to={`/catalog/sub-category/${s.id}/`}>Edit</Link>
+                            <SoftDeleteAction
+                              kind="sub-category"
+                              id={s.id}
+                              label={s.name}
+                              onDone={overview.reload}
+                            />
+                          </div>
+                        ) : (
+                          <span className="muted">Global</span>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -5611,7 +6279,7 @@ function AdminScreen() {
           </section>
         </>
       )}
-      {!!r.data?.unassigned.length && (
+      {isSuper && !!r.data?.unassigned.length && (
         <section className="panel spares">
           <h2>Existing staff accounts</h2>
           <p className="muted">
@@ -5728,11 +6396,11 @@ function RequestersScreen() {
     <>
       <Heading
         title="Requester accounts"
-        eyebrow="SUPERADMIN / REQUESTERS"
+        eyebrow="ADMINISTRATION / REQUESTERS"
         description="Create, edit, deactivate, or delete student and requester accounts."
       >
         <Link className="button secondary" to="/accounts/superadmin/">
-          Back to Superadmin
+          Back to Admin
         </Link>
         <Link className="button" to="/accounts/superadmin/requesters/new/">
           + Create requester
@@ -5938,7 +6606,7 @@ function RequesterEditorScreen({ id }: { id?: string }) {
     <>
       <Heading
         title={id ? "Edit requester" : "Create requester"}
-        eyebrow="SUPERADMIN / REQUESTERS"
+        eyebrow="ADMINISTRATION / REQUESTERS"
         description={
           id
             ? "Update requester profile details. Changes sync to linked login and recipient records."
@@ -5963,6 +6631,7 @@ function RequesterEditorScreen({ id }: { id?: string }) {
 
 
 function RequesterDetailScreen({ id }: { id: string }) {
+  const { user } = useContext(Auth);
   const r = useResource<RequesterDetail>(`requester-lookup/${id}/`);
   return (
     <>
@@ -5981,9 +6650,11 @@ function RequesterDetailScreen({ id }: { id: string }) {
             Edit requester
           </Link>
         )}
-        <Link className="button secondary" to="/issue/">
-          Issue items
-        </Link>
+        {user?.role !== "dept_admin" && (
+          <Link className="button secondary" to="/issue/">
+            Issue items
+          </Link>
+        )}
       </Heading>
       <ErrorBox message={r.error} />
       {!r.data && !r.error && <Loading />}
@@ -6526,6 +7197,7 @@ function ReportsScreen() {
 
 
 function ActiveSessionsScreen() {
+  const { user } = useContext(Auth);
   const [role, setRole] = useState("all"),
     [q, setQ] = useState(""),
     [p, setP] = useState(1),
@@ -6566,23 +7238,31 @@ function ActiveSessionsScreen() {
     <>
       <Heading
         title="Active sessions"
-        eyebrow="SUPERADMIN / LIVE LOGIN CONTROL"
+        eyebrow="ADMINISTRATION / LIVE LOGIN CONTROL"
         description="Each account is limited to one active session at a time. Signing in on another device automatically ends the previous session. You can also force logout any user below."
       >
         <button type="button" className="secondary" onClick={r.reload}>
           Refresh
         </button>
         <Link className="button secondary" to="/accounts/superadmin/">
-          Back to Superadmin
+          Back to Admin
         </Link>
       </Heading>
       <div className="stats">
-        {[
-          ["all", "Active logins", "Currently signed in"],
-          ["superadmin", "Superadmins", "Active admin sessions"],
-          ["staff", "Lab staff", "Active staff sessions"],
-          ["requester", "Requesters", "Active requester sessions"],
-        ].map(([k, title, sub]) => (
+        {(user?.role === "superadmin"
+          ? [
+              ["all", "Active logins", "Currently signed in"],
+              ["superadmin", "Superadmins", "Active admin sessions"],
+              ["dept_admin", "Dept Admins", "Active dept admin sessions"],
+              ["staff", "Lab staff", "Active staff sessions"],
+              ["requester", "Requesters", "Active requester sessions"],
+            ]
+          : [
+              ["all", "Active logins", "Your department"],
+              ["staff", "Lab staff", "Active staff sessions"],
+              ["requester", "Requesters", "Active requester sessions"],
+            ]
+        ).map(([k, title, sub]) => (
           <button
             type="button"
             className={`stat stat-filter ${role === k ? "selected" : ""}`}
@@ -6650,7 +7330,7 @@ function ActiveSessionsScreen() {
                       <td>
                         <span
                           className={`badge ${
-                            s.active_role === "superadmin"
+                            s.active_role === "superadmin" || s.active_role === "dept_admin"
                               ? "info"
                               : s.active_role === "staff"
                                 ? "ok"
@@ -6730,11 +7410,11 @@ function AuditLogsScreen() {
     <>
       <Heading
         title="Audit logs"
-        eyebrow="SUPERADMIN / SYSTEM AUDIT TRAIL"
+        eyebrow="ADMINISTRATION / AUDIT TRAIL"
         description="Monitor every authentication, stock, catalog, requisition, scanner, and administration operation."
       >
         <Link className="button secondary" to="/accounts/superadmin/">
-          Back to Superadmin
+          Back to Admin
         </Link>
       </Heading>
       <section className="panel">
@@ -6875,7 +7555,7 @@ function AuthScreen({
       await refresh();
       const user = res.user;
       href(
-        user?.role === "superadmin"
+        user?.role === "superadmin" || user?.role === "dept_admin"
           ? "/accounts/superadmin/"
           : user?.role === "requester"
             ? "/requester/"
@@ -6931,6 +7611,20 @@ function AuthScreen({
               <span>
                 <b>Superadmin / Staff</b>
                 <small>Manage inventory, users, departments, and approvals</small>
+              </span>
+            </button>
+          )}
+          {rolePrompt.available_roles.includes("dept_admin") && (
+            <button
+              type="button"
+              className="role-choice-btn"
+              disabled={roleBusy}
+              onClick={() => void chooseRole("dept_admin")}
+            >
+              <Icon name="admin" />
+              <span>
+                <b>Department Admin</b>
+                <small>Manage department staff, requesters, catalog, sessions, and audit logs</small>
               </span>
             </button>
           )}
@@ -7087,54 +7781,55 @@ function AssignmentScreen({ id }: { id: string }) {
 }
 function Screen({ path, user }: { path: string; user: User }) {
   if (path === "/accounts/login/") return <AuthScreen kind="login" />;
+  const isAdmin = user.role === "superadmin" || user.role === "dept_admin";
   if (path === "/accounts/superadmin/requesters/")
-    return user.role === "superadmin" ? (
+    return isAdmin ? (
       <RequestersScreen />
     ) : (
-      <ErrorBox message="Superadmin access required." />
+      <ErrorBox message="Admin access required." />
     );
   if (path === "/accounts/superadmin/requesters/new/")
-    return user.role === "superadmin" ? (
+    return isAdmin ? (
       <RequesterEditorScreen />
     ) : (
-      <ErrorBox message="Superadmin access required." />
+      <ErrorBox message="Admin access required." />
     );
   const reqEdit = path.match(/^\/accounts\/superadmin\/requesters\/(\d+)\/$/);
   if (reqEdit)
-    return user.role === "superadmin" ? (
+    return isAdmin ? (
       <RequesterEditorScreen id={reqEdit[1]} />
     ) : (
-      <ErrorBox message="Superadmin access required." />
+      <ErrorBox message="Admin access required." />
     );
   if (path === "/accounts/superadmin/sessions/")
-    return user.role === "superadmin" ? (
+    return isAdmin ? (
       <ActiveSessionsScreen />
     ) : (
-      <ErrorBox message="Superadmin access required." />
+      <ErrorBox message="Admin access required." />
     );
   if (path === "/accounts/superadmin/audit-logs/")
-    return user.role === "superadmin" ? (
+    return isAdmin ? (
       <AuditLogsScreen />
     ) : (
-      <ErrorBox message="Superadmin access required." />
+      <ErrorBox message="Admin access required." />
     );
   if (path === "/accounts/superadmin/academics/")
-    return user.role === "superadmin" ? (
+    return isAdmin ? (
       <CatalogScreen academic />
     ) : (
-      <ErrorBox message="Superadmin access required." />
+      <ErrorBox message="Admin access required." />
     );
-  if (path === "/accounts/superadmin/")
-    return user.role === "superadmin" ? (
+  if (path === "/accounts/superadmin/" || path === "/accounts/dept-admin/")
+    return isAdmin ? (
       <AdminScreen />
     ) : (
-      <ErrorBox message="Superadmin access required." />
+      <ErrorBox message="Admin access required." />
     );
   const assignment = path.match(
     /^\/accounts\/superadmin\/(?:assignment\/(\d+)\/|staff\/(\d+)\/department\/)$/,
   );
   if (assignment)
-    return <AssignmentScreen id={assignment[1] || assignment[2]} />;
+    return user.role === "superadmin" ? <AssignmentScreen id={assignment[1] || assignment[2]} /> : <ErrorBox message="Superadmin access required." />;
   const education = path.match(
     /^\/accounts\/superadmin\/education\/(branch|course|specialization)\/(new|\d+)\/$/,
   );
@@ -7146,18 +7841,20 @@ function Screen({ path, user }: { path: string; user: User }) {
       />
     );
   if (path === "/accounts/superadmin/departments/new/")
-    return <CatalogEditor kind="department" />;
+    return user.role === "superadmin" ? <CatalogEditor kind="department" /> : <ErrorBox message="Superadmin access required." />;
   if (path === "/requester/cart/") return <CartScreen />;
   if (path === "/requester/request/new/") return <CustomRequestScreen />;
   if (path === "/requester/requests/" || path === "/requests/")
     return <RequestsScreen />;
   if (path === "/stock/receive/") return <StockForm kind="receive" />;
-  if (path === "/issue/") return <StockForm kind="issue" />;
+  if (path === "/issue/")
+    return user.role === "dept_admin" ? <ErrorBox message="Department Admin accounts cannot issue or return items." /> : <StockForm kind="issue" />;
   if (path === "/maintenance/") return <StockForm kind="repair" />;
-  if (path === "/return/") return <ReturnScreen />;
+  if (path === "/return/")
+    return user.role === "dept_admin" ? <ErrorBox message="Department Admin accounts cannot issue or return items." /> : <ReturnScreen />;
   if (path === "/history/") return <HistoryScreen />;
   if (path === "/reports/")
-    return user.role === "superadmin" || user.can_reports ? (
+    return user.role === "superadmin" || user.role === "dept_admin" || user.can_reports ? (
       <ReportsScreen />
     ) : (
       <ErrorBox message="Reports/Analytics access required. Ask a superadmin to assign the Reports/Analytics group." />
@@ -7444,13 +8141,15 @@ function App() {
   const role =
     user.role === "superadmin"
       ? "Superadmin"
-      : user.role === "staff"
-        ? "Staff"
-        : "Requester";
+      : user.role === "dept_admin"
+        ? "Department Admin"
+        : user.role === "staff"
+          ? "Staff"
+          : "Requester";
   const scope =
     user.role === "superadmin"
       ? "All departments"
-      : user.role === "staff"
+      : user.role === "staff" || user.role === "dept_admin"
         ? user.department_code || "Department not assigned"
         : user.roll || "Lab workspace";
   const initials = user.name
@@ -7519,14 +8218,14 @@ function App() {
                 path === "/requests/",
               )}
               <p className="nav-section-title">Stock operations</p>
-              {nav("/issue/", "Issue items", "issue", path === "/issue/")}
+              {user.role !== "dept_admin" && nav("/issue/", "Issue items", "issue", path === "/issue/")}
               {nav(
                 "/stock/receive/",
                 "Receive stock",
                 "box",
                 path === "/stock/receive/",
               )}
-              {nav("/return/", "Accept return", "return", path === "/return/")}
+              {user.role !== "dept_admin" && nav("/return/", "Accept return", "return", path === "/return/")}
               {nav(
                 "/maintenance/",
                 "Release repaired stock",
@@ -7546,19 +8245,19 @@ function App() {
                 "catalog",
                 path.startsWith("/catalog/"),
               )}
-              {(user.role === "superadmin" || user.can_reports) &&
+              {(user.role === "superadmin" || user.role === "dept_admin" || user.can_reports) &&
                 nav(
                   "/reports/",
                   "Reports & analytics",
                   "requests",
                   path === "/reports/",
                 )}
-              {user.role === "superadmin" && (
+              {(user.role === "superadmin" || user.role === "dept_admin") && (
                 <>
                   <p className="nav-section-title">Administration</p>
                   {nav(
                     "/accounts/superadmin/",
-                    "Superadmin",
+                    user.role === "superadmin" ? "Superadmin" : "Dept Admin",
                     "admin",
                     path.startsWith("/accounts/superadmin/") &&
                       path !== "/accounts/superadmin/audit-logs/" &&
@@ -7629,14 +8328,16 @@ function App() {
                   user.role === "requester"
                     ? user.available_roles?.includes("superadmin")
                       ? "superadmin"
-                      : "staff"
+                      : user.available_roles?.includes("dept_admin")
+                        ? "dept_admin"
+                        : "staff"
                     : "requester";
                 await api("auth/switch-role/", "POST", { role: target });
                 await refresh();
                 href(
                   target === "requester"
                     ? "/requester/"
-                    : target === "superadmin"
+                    : target === "superadmin" || target === "dept_admin"
                       ? "/accounts/superadmin/"
                       : "/",
                 );
@@ -7691,6 +8392,9 @@ function App() {
               <Icon name="building" />
               {scope}
             </span>
+            {(user.role === "staff" || user.role === "dept_admin" || user.role === "superadmin") && (
+              <NotificationBell path={path} />
+            )}
             <div className="account">
               <span className="avatar">{initials}</span>
               <span className="account-name">

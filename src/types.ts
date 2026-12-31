@@ -3,7 +3,7 @@ export interface User {
   id: number;
   name: string;
   email: string;
-  role: "staff" | "superadmin" | "requester";
+  role: "staff" | "dept_admin" | "superadmin" | "requester";
   department: number | null;
   designation: string;
   username: string;
@@ -14,6 +14,7 @@ export interface User {
   dual_role?: boolean;
   has_staff?: boolean;
   has_requester?: boolean;
+  is_dept_admin?: boolean;
   must_change_password?: boolean;
 }
 export interface Session {
@@ -66,6 +67,7 @@ export interface ExistingComponentDefaults {
 }
 export interface Options {
   departments: { id: number; name: string; code: string }[];
+  categories?: { id: number; name: string; code: string }[];
   courses: { id: number; name: string; branches: number[] }[];
   branches: { id: number; name: string; department_id: number | null }[];
   specializations: {
@@ -171,6 +173,7 @@ export interface RequestLine {
   remaining: number;
   available: number;
   unit: string;
+  stock_type?: string;
 }
 export interface Requisition {
   id: number;
@@ -179,6 +182,8 @@ export interface Requisition {
   status: string;
   created_at: string;
   notes: string;
+  expected_return_date?: string | null;
+  has_returnable?: boolean;
   staff_notes: string;
   handled_at: string | null;
   cancelled_at: string | null;
@@ -214,6 +219,7 @@ export interface Staff {
   superuser: boolean;
   has_reports?: boolean;
   has_requester?: boolean;
+  is_dept_admin?: boolean;
   department_title: string;
   reviewed_by: string;
   review_notes: string;
@@ -274,11 +280,12 @@ export interface CatalogOverview {
   }[];
   item_types?: ItemTypeOption[];
   archived_item_types?: (ItemTypeOption & { deleted_at: string | null })[];
-  categories: { id: number; code: string; name: string; description: string }[];
+  categories: { id: number; code: string; name: string; description: string; department_id?: number | null; department_code?: string }[];
   sub_categories?: {
     id: number;
     category_id: number;
     category_name: string;
+    category_department_id?: number | null;
     code: string;
     name: string;
     description: string;
@@ -432,6 +439,19 @@ export interface SearchSuggestion {
   label: string;
   sub: string;
   href: string;
+  barcode?: string;
+  available?: number;
+}
+export interface IssueItemOption {
+  id: number;
+  name: string;
+  barcode: string;
+  department: number | null;
+  department_code: string;
+  available: number;
+  unit: string;
+  stock_type?: string;
+  stock_type_display: string;
 }
 
 export interface ActiveSessionRow {
@@ -448,5 +468,5 @@ export interface ActiveSessionRow {
   is_current: boolean;
 }
 export interface ActiveSessionsPage extends Page<ActiveSessionRow> {
-  counts: { all: number; superadmin: number; staff: number; requester: number };
+  counts: { all: number; superadmin: number; dept_admin?: number; staff: number; requester: number };
 }
